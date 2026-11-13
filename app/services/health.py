@@ -1,0 +1,554 @@
+"""存活、就绪与能力状态。
+
+对应任务书 4.1 P0-01 与 7.V2-0-01。设计原则：
+
+- 存活（liveness）只证明进程、Python 与 FastAPI 能响应，不触碰数据库和外部依赖；
+- 就绪（readiness）按能力分别判定：database / knowledge / schema / spider / publisher / ops_gate；
+- 三态取值 ready / degraded / not_ready；真实采集或真实发布未就绪时，整体 status
+  绝不会是 ready，更不会返回笼统的 ok；
+- `/api/ops/gate` 的 insufficient（证据不足）在健康视图里是 not_ready，不得被转换成通过；
+- 兼容：`/api/health` 保留旧字段（app/schema/rag/xhs/publisher/web_models/engagement），
+  前端 app.js 与既有测试依赖这些结构，新增内容只追加不删除。
+
+探测函数（probe_*）保持模块级公开，测试可 monkeypatch 它们模拟 Cookie 缺失、
+依赖缺失、沙盒模式、数据库损坏、门禁 insufficient 等场景。
+"""
+from __future__ import annotations
+
+import logging
+import os
+import platform
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from app.config import settings
+from app.connectors.spider_xhs import spider_xhs
+from app.db import SCHEMA_VERSION, connect, schema_version
+from app.services import ops
+from app.services.engagement import analysis_health
+from app.services.publisher import publisher_health
+from app.services.rag import rag_service
+from app.services.web_models import web_model_health
+
+LOGGER = logging.getLogger(__name__)
+
+READY = "ready"
+DEGRADED = "degraded"
+NOT_READY = "not_ready"
+
+MODE_REAL = "real"
+MODE_SANDBOX = "sandbox"
+MODE_OFFLINE = "offline"
+
+# 组件顺序固定，便于前端与运营按同一顺序阅读
+COMPONENT_ORDER: tuple[str, ...] = (
+    "database",
+    "knowledge",
+    "schema",
+    "spider",
+    "publisher",
+    "ops_gate",
+)
+
+# 本地内容生产所依赖的基础能力：坏掉时整体必须是 not_ready。
+# spider / publisher / ops_gate 未就绪只影响对外真实运营，整体降级为 degraded。
+_HARD_COMPONENTS: tuple[str, ...] = ("database", "knowledge", "schema")
+
+_STARTED_AT = datetime.now(timezone.utc)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _correlation_id() -> str:
+    return uuid.uuid4().hex
+
+
+# --- 探测 ---------------------------------------------------------------
+
+
+def probe_database() -> dict[str, Any]:
+    """探针：SQLite 主库是否可读写。"""
+    path = settings.app_db
+    if not path.exists():
+        return {
+            "ok": False,
+            "path": str(path),
+            "tables": 0,
+            "reason": "数据库文件不存在（尚未初始化）",
+        }
+    try:
+        with connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+            tables = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"
+                ).fetchone()[0]
+            )
+    except sqlite3.Error as exc:
+        return {
+            "ok": False,
+            "path": str(path),
+            "tables": 0,
+            "reason": f"数据库不可读写：{exc}",
+        }
+    return {"ok": True, "path": str(path), "tables": tables, "reason": "SQLite 可读写"}
+
+
+def probe_schema() -> dict[str, Any]:
+    """探针：数据库迁移版本。"""
+    return schema_version()
+
+
+def probe_knowledge() -> dict[str, Any]:
+    """探针：知识库分块与标题节点。"""
+    return rag_service.health()
+
+
+def probe_spider() -> dict[str, Any]:
+    """探针：Spider_XHS 目录、依赖与 Cookie。"""
+    return spider_xhs.status()
+
+
+def probe_publisher() -> dict[str, Any]:
+    """探针：Playwright、发布开关与 Creator Cookie。"""
+    return publisher_health()
+
+
+def probe_web_models() -> dict[str, Any]:
+    """探针：外部网页模型（旧字段兼容，不参与就绪判定）。"""
+    return web_model_health()
+
+
+def probe_engagement() -> dict[str, Any]:
+    """探针：互动预测存储状态（旧字段兼容，不参与就绪判定）。"""
+    return analysis_health()
+
+
+def probe_ops_gate() -> dict[str, Any]:
+    """探针：运营门禁三态判定（pass / fail / insufficient）。"""
+    return ops.gate_status()
+
+
+ProbeFn = Callable[[], dict[str, Any]]
+
+
+def _probe(
+    label: str, fn: ProbeFn, fallback: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """执行单个探针。
+
+    探针失败必须转成结构化原因：健康接口本身不能 500，也不能把异常吞成“ok”。
+    异常会写日志并原文返回，由调用方放进组件 reason。
+    """
+    try:
+        value = fn()
+        if not isinstance(value, dict):
+            raise TypeError(f"{label} 探针返回值不是字典")
+        return value, ""
+    except Exception as exc:  # noqa: BLE001 - 探针失败要转成结构化原因而不是 500
+        LOGGER.exception("健康探测失败：%s", label)
+        return dict(fallback), f"{type(exc).__name__}: {exc}"
+
+
+def _collect() -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """一次性收集全部探测结果，返回 (原始值, 错误信息)。"""
+    values: dict[str, dict[str, Any]] = {}
+    errors: dict[str, str] = {}
+    values["database"], errors["database"] = _probe(
+        "database",
+        probe_database,
+        {"ok": False, "path": "", "tables": 0, "reason": "数据库探测异常"},
+    )
+    values["schema"], errors["schema"] = _probe(
+        "schema",
+        probe_schema,
+        {"current": None, "target": SCHEMA_VERSION, "applied": []},
+    )
+    values["knowledge"], errors["knowledge"] = _probe(
+        "knowledge", probe_knowledge, {"ready": False, "reason": "知识库探测异常"}
+    )
+    values["spider"], errors["spider"] = _probe(
+        "spider",
+        probe_spider,
+        {
+            "installed": False,
+            "configured": False,
+            "ready": False,
+            "missing_dependencies": [],
+        },
+    )
+    values["publisher"], errors["publisher"] = _probe(
+        "publisher",
+        probe_publisher,
+        {
+            "playwright_installed": False,
+            "cookie_configured": False,
+            "creator_cookie_ready": False,
+            "publish_enabled": False,
+            "sandbox": settings.sandbox_publish,
+            "base_url": settings.publish_base_url,
+        },
+    )
+    values["web_models"], errors["web_models"] = _probe(
+        "web_models",
+        probe_web_models,
+        {
+            "enabled": settings.enable_web_models,
+            "playwright_installed": False,
+            "providers": {},
+        },
+    )
+    values["engagement"], errors["engagement"] = _probe(
+        "engagement",
+        probe_engagement,
+        {"ready": False, "stored_predictions": 0},
+    )
+    values["ops_gate"], errors["ops_gate"] = _probe(
+        "ops_gate",
+        probe_ops_gate,
+        {"all_passed": False, "failed": [], "insufficient": []},
+    )
+    return values, errors
+
+
+# --- 组件状态 -----------------------------------------------------------
+
+
+def _component(state: str, reason: str, **extra: Any) -> dict[str, Any]:
+    return {"state": state, "ready": state == READY, "reason": reason, **extra}
+
+
+def _database_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    if error:
+        return _component(NOT_READY, f"数据库探测异常：{error}")
+    if not value.get("ok"):
+        return _component(NOT_READY, str(value.get("reason") or "数据库不可用"))
+    return _component(
+        READY,
+        f"SQLite 可读写，共 {int(value.get('tables') or 0)} 张表",
+        tables=int(value.get("tables") or 0),
+    )
+
+
+def _knowledge_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    if error:
+        return _component(NOT_READY, f"知识库探测异常：{error}")
+    if not value.get("ready"):
+        return _component(NOT_READY, str(value.get("reason") or "知识库不可用"))
+    chunks = int(value.get("chunks") or 0)
+    if chunks <= 0:
+        return _component(NOT_READY, "知识库已连接但没有可用分块")
+    return _component(
+        READY,
+        f"知识库分块 {chunks} 条",
+        chunks=chunks,
+        version=value.get("version"),
+    )
+
+
+def _schema_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    target = value.get("target", SCHEMA_VERSION)
+    if error:
+        return _component(
+            NOT_READY, f"迁移版本探测异常：{error}", current=None, target=target
+        )
+    current = value.get("current")
+    if current is None:
+        return _component(
+            NOT_READY,
+            f"数据库尚未迁移（代码目标版本 v{target}）",
+            current=None,
+            target=target,
+        )
+    try:
+        current_version = int(current)
+        target_version = int(target)
+    except (TypeError, ValueError) as exc:
+        return _component(
+            NOT_READY,
+            f"迁移版本不可解析：{exc}",
+            current=current,
+            target=target,
+        )
+    if current_version < target_version:
+        return _component(
+            NOT_READY,
+            f"数据库版本 v{current_version} 低于代码目标 v{target_version}，需执行显式迁移",
+            current=current_version,
+            target=target_version,
+        )
+    if current_version > target_version:
+        return _component(
+            NOT_READY,
+            f"数据库版本 v{current_version} 高于代码目标 v{target_version}，代码落后于库",
+            current=current_version,
+            target=target_version,
+        )
+    return _component(
+        READY,
+        f"数据库版本 v{current_version} 与代码目标一致",
+        current=current_version,
+        target=target_version,
+    )
+
+
+def _spider_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    missing = [str(item) for item in (value.get("missing_dependencies") or [])]
+    detail = {
+        "installed": bool(value.get("installed")),
+        "configured": bool(value.get("configured")),
+        "missing_dependencies": missing,
+        "proxy_mode": value.get("proxy_mode"),
+    }
+    if error:
+        return _component(NOT_READY, f"采集通道探测异常：{error}", **detail)
+    if not detail["installed"]:
+        return _component(NOT_READY, "Spider_XHS 目录不存在", **detail)
+    if missing:
+        return _component(
+            NOT_READY, "Spider_XHS 依赖缺失：" + "、".join(missing), **detail
+        )
+    if not detail["configured"]:
+        return _component(
+            NOT_READY,
+            "小红书 Cookie 未配置（XHS_COOKIES 与 XHS_COOKIE_FILE 均为空）",
+            **detail,
+        )
+    return _component(
+        READY,
+        "采集通道已配置；真实请求前仍需一次只读连通性验证",
+        **detail,
+    )
+
+
+def _publisher_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    detail = {
+        "playwright_installed": bool(value.get("playwright_installed")),
+        "cookie_configured": bool(value.get("cookie_configured")),
+        "creator_cookie_ready": bool(value.get("creator_cookie_ready")),
+        "publish_enabled": bool(value.get("publish_enabled")),
+        "sandbox": bool(value.get("sandbox")),
+        "base_url": value.get("base_url"),
+    }
+    if error:
+        return _component(NOT_READY, f"发布通道探测异常：{error}", **detail)
+    if not detail["playwright_installed"]:
+        return _component(NOT_READY, "Playwright 未安装，无法启动浏览器", **detail)
+    if detail["sandbox"]:
+        return _component(
+            DEGRADED,
+            f"沙盒模式（{detail['base_url']}）：只做本地演练，不冒充真实可发布",
+            **detail,
+        )
+    if not detail["publish_enabled"]:
+        return _component(
+            NOT_READY, "ENABLE_XHS_PUBLISH=false，真实发布开关关闭", **detail
+        )
+    if not detail["creator_cookie_ready"]:
+        return _component(
+            NOT_READY,
+            "发布开关已开启但 Creator Cookie 缺失或失效（开关与真实能力不匹配）",
+            **detail,
+        )
+    return _component(
+        READY, "Playwright、发布开关与 Creator Cookie 均就绪", **detail
+    )
+
+
+def _ops_gate_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    if error:
+        return _component(NOT_READY, f"运营门禁探测异常：{error}")
+    failed = [str(item) for item in (value.get("failed") or [])]
+    insufficient = [str(item) for item in (value.get("insufficient") or [])]
+    gate = {
+        "all_passed": bool(value.get("all_passed")),
+        "failed": failed,
+        "insufficient": insufficient,
+        "decision": value.get("decision"),
+    }
+    if failed:
+        return _component(
+            NOT_READY,
+            "运营门禁存在未通过项：" + "、".join(failed) + "（fail 必须停止相关动作）",
+            gate=gate,
+            gate_state="fail",
+        )
+    if insufficient:
+        return _component(
+            NOT_READY,
+            "运营门禁证据不足（insufficient 不是通过）：" + "、".join(insufficient),
+            gate=gate,
+            gate_state="insufficient",
+        )
+    if not gate["all_passed"]:
+        return _component(
+            NOT_READY, "运营门禁未返回完整判定，不能视为通过", gate=gate, gate_state="unknown"
+        )
+    return _component(
+        READY, "运营门禁七项条件全部 pass", gate=gate, gate_state="pass"
+    )
+
+
+def _components(
+    values: dict[str, dict[str, Any]], errors: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    return {
+        "database": _database_component(values["database"], errors["database"]),
+        "knowledge": _knowledge_component(values["knowledge"], errors["knowledge"]),
+        "schema": _schema_component(values["schema"], errors["schema"]),
+        "spider": _spider_component(values["spider"], errors["spider"]),
+        "publisher": _publisher_component(values["publisher"], errors["publisher"]),
+        "ops_gate": _ops_gate_component(values["ops_gate"], errors["ops_gate"]),
+    }
+
+
+# --- 整体判定 -----------------------------------------------------------
+
+
+def _overall_status(components: dict[str, dict[str, Any]]) -> str:
+    for name in _HARD_COMPONENTS:
+        if components[name]["state"] == NOT_READY:
+            return NOT_READY
+    if components["ops_gate"].get("gate_state") == "fail":
+        return NOT_READY
+    if any(item["state"] != READY for item in components.values()):
+        return DEGRADED
+    return READY
+
+
+def _mode(components: dict[str, dict[str, Any]]) -> str:
+    """real=真实采集与发布都就绪；sandbox=发布目标不是小红书；offline=其余本机离线。"""
+    if settings.sandbox_publish:
+        return MODE_SANDBOX
+    if (
+        components["spider"]["state"] == READY
+        and components["publisher"]["state"] == READY
+    ):
+        return MODE_REAL
+    return MODE_OFFLINE
+
+
+def _blocking_reasons(components: dict[str, dict[str, Any]]) -> list[str]:
+    return [
+        f"{name}: {components[name]['reason']}"
+        for name in COMPONENT_ORDER
+        if components[name]["state"] != READY
+    ]
+
+
+def _liveness_payload(moment: datetime) -> dict[str, Any]:
+    return {
+        "status": "alive",
+        "alive": True,
+        "app": "即创",
+        "pid": os.getpid(),
+        "python": platform.python_version(),
+        "platform": platform.system(),
+        "started_at": _STARTED_AT.isoformat(),
+        "uptime_seconds": round((moment - _STARTED_AT).total_seconds(), 3),
+        "checked_at": moment.isoformat(),
+    }
+
+
+def _readiness_payload(
+    components: dict[str, dict[str, Any]],
+    moment: datetime,
+    correlation_id: str,
+) -> dict[str, Any]:
+    status = _overall_status(components)
+    return {
+        "ready": status == READY,
+        "status": status,
+        "mode": _mode(components),
+        "components": components,
+        "blocking_reasons": _blocking_reasons(components),
+        "checked_at": moment.isoformat(),
+        "correlation_id": correlation_id,
+        "limit": "就绪只代表本机能力判定；真实采集与真实发布仍需人工确认和真实样本验证",
+    }
+
+
+# --- 对外接口 -----------------------------------------------------------
+
+
+def liveness_snapshot() -> dict[str, Any]:
+    """存活状态：只要进程能执行到这里就是 alive，不做任何外部探测。"""
+    moment = _now()
+    payload = _liveness_payload(moment)
+    payload["correlation_id"] = _correlation_id()
+    return payload
+
+
+def readiness_snapshot() -> dict[str, Any]:
+    """就绪状态：按能力分别判定，blocking_reasons 说明每一项为什么没就绪。"""
+    values, errors = _collect()
+    components = _components(values, errors)
+    return _readiness_payload(components, _now(), _correlation_id())
+
+
+def health_snapshot() -> dict[str, Any]:
+    """/api/health 的完整响应：兼容旧字段 + 存活/就绪/模式/能力。"""
+    values, errors = _collect()
+    components = _components(values, errors)
+    moment = _now()
+    correlation_id = _correlation_id()
+    readiness = _readiness_payload(components, moment, correlation_id)
+    liveness = _liveness_payload(moment)
+    liveness["correlation_id"] = correlation_id
+    return {
+        # --- 兼容字段：app/static/app.js 的 loadHealth() 与既有测试依赖 ---
+        "status": readiness["status"],
+        "app": "即创",
+        "schema": values["schema"],
+        "rag": values["knowledge"],
+        "xhs": values["spider"],
+        "publisher": values["publisher"],
+        "web_models": values["web_models"],
+        "engagement": values["engagement"],
+        # --- 新增字段 ---
+        "liveness": liveness,
+        "readiness": {
+            key: readiness[key]
+            for key in (
+                "ready",
+                "status",
+                "mode",
+                "blocking_reasons",
+                "checked_at",
+                "correlation_id",
+                "limit",
+            )
+        },
+        "mode": readiness["mode"],
+        "components": components,
+        "blocking_reasons": readiness["blocking_reasons"],
+        "correlation_id": correlation_id,
+        "checked_at": moment.isoformat(),
+    }
+
+
+def publish_blocking_reasons(
+    components: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
+    """真实发布前检查：返回空列表才允许启动发布 worker。
+
+    供发布路由在未就绪时返回明确的阻断原因（而不是笼统失败）；
+    未传入 components 时现场探测一次。
+    """
+    if components is None:
+        values, errors = _collect()
+        components = _components(values, errors)
+    reasons: list[str] = []
+    publisher = components["publisher"]
+    if publisher["state"] != READY:
+        reasons.append(str(publisher["reason"]))
+    gate = components["ops_gate"]
+    if gate.get("gate_state") == "fail":
+        reasons.append(str(gate["reason"]))
+    if not reasons and settings.sandbox_publish:
+        reasons.append("沙盒模式：publish_base_url 非小红书域名，不允许对外真实发布")
+    return list(dict.fromkeys(reasons))

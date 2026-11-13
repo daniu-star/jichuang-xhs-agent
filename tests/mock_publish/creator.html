@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>本地模拟发布页（沙盒）</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; }
+  .hidden { display: none !important; }
+  button, a { cursor: pointer; }
+  #mock-log { margin-top: 24px; color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>本地模拟发布页</h1>
+<p>该页面只用于沙盒演练，不连接小红书。它模拟的是"发布 → 上传图文 → 文字配图 → 生成图片 → 发布笔记"的 DOM 契约。</p>
+<p id="scenario-badge">scenario: normal</p>
+
+<div id="step-anomaly" class="hidden"></div>
+
+<div id="step-home">
+  <a id="entry-publish" href="#" role="button">发布</a>
+</div>
+
+<div id="step-type" class="hidden">
+  <button id="tab-upload" type="button">上传图文</button>
+</div>
+
+<div id="step-text" class="hidden">
+  <button id="pick-text-image" type="button">文字配图</button>
+</div>
+
+<div id="step-upload" class="hidden">
+  <label for="assets-input">上传图片</label>
+  <input id="assets-input" type="file" accept="image/*" multiple />
+  <div id="upload-preview"></div>
+</div>
+
+<div id="step-compose" class="hidden">
+  <input id="title-input" type="text" placeholder="填写标题会有更多赞哦" style="width:520px" />
+  <div id="editor" contenteditable="true" style="border:1px solid #ccc;min-height:120px;padding:8px;width:520px"></div>
+  <button id="generate-image" type="button">生成图片</button>
+</div>
+
+<div id="step-review" class="hidden">
+  <p id="generated-hint">图片已生成，可发布</p>
+  <button id="publish-note" type="button">发布笔记</button>
+</div>
+
+<div id="step-done" class="hidden">
+  <p id="done-hint">发布成功</p>
+</div>
+
+<div id="mock-log">mock state: init</div>
+
+<script>
+  // 场景：normal / slow / missing / login / captcha / unknown / crash
+  const scenario = new URLSearchParams(location.search).get('scenario') || 'normal';
+  const log = (message) => { document.getElementById('mock-log').textContent = 'mock state: ' + message; };
+  const show = (id) => document.getElementById(id).classList.remove('hidden');
+  const hide = (id) => document.getElementById(id).classList.add('hidden');
+  document.getElementById('scenario-badge').textContent = 'scenario: ' + scenario;
+
+  // 登录失效：整页只显示登录入口
+  if (scenario === 'login') {
+    document.body.innerHTML = '<h1>请扫码登录</h1><p>手机号登录 / 扫码登录</p>';
+    throw new Error('mock login page');
+  }
+
+  // 验证提示：整页显示安全验证
+  if (scenario === 'captcha') {
+    document.body.innerHTML =
+      '<h1>请完成安全验证</h1><p>拖动滑块完成验证后继续操作</p>';
+    throw new Error('mock captcha page');
+  }
+
+  document.getElementById('entry-publish').addEventListener('click', (event) => {
+    event.preventDefault();
+    hide('step-home');
+    // 延迟加载：按钮晚 900ms 才出现
+    if (scenario === 'slow') {
+      setTimeout(() => { show('step-type'); log('type'); }, 900);
+      return;
+    }
+    // 元素缺失：上传图文永远不出现
+    if (scenario === 'missing') {
+      log('type-missing');
+      return;
+    }
+    show('step-type');
+    log('type');
+  });
+
+  document.getElementById('tab-upload').addEventListener('click', () => {
+    hide('step-type');
+    // 真实站点在同一页同时提供「上传图片」与「文字配图」两个入口
+    show('step-text');
+    show('step-upload');
+    log('upload-choices');
+  });
+
+  document.getElementById('assets-input').addEventListener('change', (event) => {
+    const files = Array.from(event.target.files || []);
+    document.getElementById('upload-preview').innerHTML = files
+      .map((file) => '<img src="' + URL.createObjectURL(file) + '" alt="' + file.name + '" width="80" />')
+      .join('');
+    // 图片素材路径：不需要「文字配图」与「生成图片」，直接进入可发布状态
+    hide('step-upload');
+    hide('step-text');
+    show('step-compose');
+    hide('generate-image');
+    show('step-review');
+    log('image-note-ready:' + files.length);
+  });
+
+  document.getElementById('pick-text-image').addEventListener('click', () => {
+    hide('step-text');
+    hide('step-upload');
+    show('step-compose');
+    log('compose');
+  });
+
+  document.getElementById('generate-image').addEventListener('click', () => {
+    show('step-review');
+    log('image-generated');
+  });
+
+  document.getElementById('publish-note').addEventListener('click', async () => {
+    const text = document.getElementById('editor').innerText || '';
+    document.getElementById('publish-note').disabled = true;
+    try {
+      await fetch('/mock/publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+        text: text,
+        title: (document.getElementById('title-input') || {}).value || '',
+        images: (document.getElementById('upload-preview') || {}).children.length || 0,
+        at: new Date().toISOString(),
+        scenario: scenario,
+      }),
+      });
+    } catch (error) {
+      log('publish-failed: ' + error);
+      return;
+    }
+    if (scenario === 'unknown') {
+      // 结果未知：不显示任何成功提示
+      log('result-unknown');
+      return;
+    }
+    if (scenario === 'crash') {
+      // 页面在发布瞬间失效，结果无法确认
+      document.body.innerHTML = '<p>页面已失效</p>';
+      location.href = '/mock/broken';
+      return;
+    }
+    hide('step-review');
+    show('step-done');
+    log('published');
+  });
+</script>
+</body>
+</html>

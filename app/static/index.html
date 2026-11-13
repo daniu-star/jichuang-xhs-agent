@@ -1,0 +1,833 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>即创 · 小红书自主化运营平台</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261106-v5">
+  <link rel="stylesheet" href="/static/styles-v2.css?v=20261106-v5">
+</head>
+<body>
+  <svg class="ui-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1Z"/></symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 12 19 5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 3c3 3.5 5 6.5 5 9.5A5 5 0 0 1 7 12.5C7 9.5 9 6.5 12 3Z"/><path d="M12 21c-1.5-2-2.5-3.5-2.5-5a2.5 2.5 0 0 1 5 0c0 1.5-1 3-2.5 5Z"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 5a3 3 0 0 1 0 6"/><path d="M17 14a5 5 0 0 1 4 4"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h5v18H6a2 2 0 0 1-2-2Z"/><path d="M20 5a2 2 0 0 0-2-2h-5v18h5a2 2 0 0 0 2-2Z"/><path d="M8 8h1M15 8h1"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4l11-11a2.8 2.8 0 0 0-4-4L4 16Z"/><path d="m13.5 6.5 4 4"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3 10 14"/><path d="M21 3 14 21l-4-7-7-4Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V4"/><path d="M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6M20 16v-2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 20 6v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-command" viewBox="0 0 24 24"><path d="M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6"/><path d="M20 5v6h-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18Z"/><path d="M12 10v4M12 17h.01"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l3 3M15 15l3 3M18 6l-3 3M9 15l-3 3"/></symbol>
+  </svg>
+  <div class="workspace-shell">
+    <aside class="workspace-sidebar">
+      <div class="workspace-brand">
+        <div class="brand-glyph">即</div>
+        <div><strong>即创</strong><small>小红书自主化运营工作台</small></div>
+      </div>
+      <div class="project-switcher">
+        <span>当前账号</span>
+        <b>小红书个人账号</b>
+        <em>本机</em>
+      </div>
+      <nav aria-label="主导航">
+        <p class="nav-group">采集</p>
+        <button class="nav-item is-active" data-view="signals"><svg class="ui-icon"><use href="#i-radar"></use></svg><span>信号采集</span></button>
+        <p class="nav-group">选题与生产</p>
+        <button class="nav-item" data-view="trends"><svg class="ui-icon"><use href="#i-flame"></use></svg><span>选题工作台</span><em id="trend-nav-state"></em></button>
+        <button class="nav-item" data-view="factory"><svg class="ui-icon"><use href="#i-pen"></use></svg><span>内容工厂</span></button>
+        <p class="nav-group">分发与复盘</p>
+        <button class="nav-item" data-view="publish"><svg class="ui-icon"><use href="#i-send"></use></svg><span>发布中心</span><em id="publish-nav-state"></em></button>
+        <button class="nav-item" data-view="ops"><svg class="ui-icon"><use href="#i-chart"></use></svg><span>运营日报</span></button>
+        <button class="nav-item" data-view="risk"><svg class="ui-icon"><use href="#i-shield"></use></svg><span>风险与异常</span></button>
+        <p class="nav-group">资料与设置</p>
+        <button class="nav-item" data-view="accounts"><svg class="ui-icon"><use href="#i-users"></use></svg><span>目标账号</span></button>
+        <button class="nav-item" data-view="knowledge"><svg class="ui-icon"><use href="#i-book"></use></svg><span>知识中心</span><em id="nav-knowledge-count">—</em></button>
+        <button class="nav-item" data-view="profile"><svg class="ui-icon"><use href="#i-sliders"></use></svg><span>经营简报</span></button>
+      </nav>
+      <div class="agent-card">
+        <span class="agent-label">能力状态</span>
+        <div class="agent-health-row"><i id="agent-health-dot"></i><strong id="agent-health-text">正在检查连接</strong></div>
+        <small id="agent-health-detail">知识库 · Spider_XHS · Playwright</small>
+      </div>
+      <div class="sidebar-footer"><button class="ghost-button" data-theme-toggle>◐ 视觉模式</button><small class="build-tag">V3.0 · 2026-11-06</small></div>
+    </aside>
+
+    <header class="workspace-header">
+      <div class="header-left">
+        <button class="mobile-menu" id="mobile-menu" aria-label="打开导航">☰</button>
+        <div class="breadcrumb">
+          <span id="breadcrumb-group">采集</span>
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg>
+          <h1 id="page-title">信号采集</h1>
+        </div>
+        <p id="page-kicker" class="visually-hidden">信号采集</p>
+      </div>
+      <div class="header-actions">
+        <button class="command-trigger" id="command-trigger" type="button" aria-label="打开命令面板">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <span>搜索或跳转</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <button class="connection-pill" id="capability-pill" data-state="loading" data-view="ops" title="点击查看能力与就绪明细">
+          <i id="capability-dot"></i><span id="capability-status-text">正在读取能力状态</span>
+        </button>
+        <div class="connection-pill local-pill" title="仅监听本机，不对外网开放">
+          <svg class="ui-icon" aria-hidden="true"><use href="#i-lock"></use></svg>
+          <span id="top-status">正在同步本地状态</span>
+        </div>
+        <div class="avatar-button"><span>即</span><div><strong>个人工作台</strong><small>仅本机可见</small></div></div>
+      </div>
+    </header>
+
+    <main class="workspace-content">
+      <section class="workspace-module" id="view-profile">
+        <div class="module-toolbar">
+          <div><span>经营简报</span><h2>两步建立稳定运营上下文</h2><p>填写核心字段后可一键智能补全，也可手动补充可选字段。</p></div>
+          <div class="profile-actions"><button class="secondary-button" id="suggest-profile">智能补全</button><button class="primary-button" id="save-profile">保存经营简报</button></div>
+        </div>
+        <form class="brief-grid" id="profile-form">
+          <label class="core-field"><span>运营平台</span><input name="accounts" value="小红书" readonly class="readonly-field"></label>
+          <label class="core-field"><span>长期讲什么 <em class="required-mark">必填</em></span><textarea name="long_term_theme" placeholder="专业主题、核心母题与长期价值"></textarea></label>
+          <label class="core-field"><span>最希望影响谁 <em class="required-mark">必填</em></span><textarea name="audience" placeholder="具体到处境、目标和困扰"></textarea></label>
+          <label class="optional-field"><span>未来 90 天结果 <em class="optional-mark">可选·智能补全</em></span><textarea name="ninety_day_goal" placeholder="可观察、可验证的经营目标"></textarea></label>
+          <label class="optional-field"><span>品牌声音 <em class="optional-mark">可选·智能补全</em></span><textarea name="brand_voice" placeholder="希望读者感受到的语气与性格"></textarea></label>
+          <label class="optional-field wide"><span>内容禁区 <em class="optional-mark">可选·智能补全</em></span><textarea name="content_boundaries" placeholder="不讲什么、不做什么、不可编造的事实"></textarea></label>
+        </form>
+      </section>
+
+      <section class="workspace-module" id="view-knowledge">
+        <div class="module-toolbar"><div><span>知识检索</span><h2>可追溯知识检索</h2><p>标题目录路由、FTS5、状态隔离与 RRF 融合。</p></div><button class="secondary-button go" data-view="signals">去信号采集获取更多数据</button></div>
+        <div class="command-bar"><span>⌘</span><input id="rag-query" placeholder="例如：为小红书 AI Agent 账号策划可信、可收藏的选题"><button class="primary-button" id="rag-search">检索知识</button></div>
+        <div class="trace-strip" id="rag-trace"><i></i>先识别平台与阶段，再进入相关标题分支。</div>
+        <div class="result-list" id="rag-results"></div>
+      </section>
+
+      <section class="workspace-module is-active" id="view-signals">
+        <div class="module-toolbar"><div><span>信号采集</span><h2>信号采集与证据入库</h2><p>使用独立适配器串行采集；不绕过验证码，不做账号矩阵。</p></div></div>
+        <article class="panel cookie-management-panel is-collapsed" id="cookie-panel">
+          <header><div><span>小红书登录</span><h3>小红书登录状态</h3></div><div class="cookie-head-actions"><b class="status-chip" id="xhs-cookie-status">检查中</b><button class="ghost-button compact" id="cookie-panel-toggle" aria-expanded="false">管理登录</button></div></header>
+          <div class="cookie-panel-body" id="cookie-panel-body">
+          <div class="cookie-actions">
+            <button class="cookie-action-btn" id="btn-cookie-manual"><i>🔑</i><span>自主配置Cookie</span><small>粘贴浏览器Cookie值</small></button>
+            <button class="cookie-action-btn" id="btn-cookie-login"><i>🤖</i><span>一键授予权限</span><small>Playwright自动登录获取</small></button>
+          </div>
+          <!-- 任务卡：自主配置Cookie -->
+          <div class="cookie-task-card hidden" id="card-cookie-manual">
+            <div class="cookie-task-card-header"><strong>自主配置Cookie</strong><button class="text-button cookie-task-close" data-close="card-cookie-manual">✕</button></div>
+            <div class="form-stack">
+              <label><span>从浏览器开发者工具复制完整Cookie值</span><textarea id="xhs-cookie-input" placeholder="web_session=xxx; a1=yyy; webId=zzz; ..." rows="3"></textarea></label>
+              <button class="secondary-button full" id="xhs-cookie-save">保存Cookie</button>
+            </div>
+          </div>
+          <!-- 任务卡：一键授予权限 -->
+          <div class="cookie-task-card hidden" id="card-cookie-login">
+            <div class="cookie-task-card-header"><strong>一键授予权限</strong><button class="text-button cookie-task-close" data-close="card-cookie-login">✕</button></div>
+            <p class="cookie-method-desc">将打开独立的小红书登录浏览器，登录后自动提取并保存Cookie。浏览器Profile独立保存，登录状态可持续复用。</p>
+            <button class="primary-button full" id="xhs-cookie-login">打开小红书登录浏览器 <b>→</b></button>
+            <div class="cookie-login-progress"><i id="cookie-login-light"></i><span id="cookie-login-status">待启动</span></div>
+          </div>
+          <!-- Cookie详情 -->
+          <div class="cookie-detail" id="xhs-cookie-detail">
+            <div class="cookie-detail-row"><span>关键Cookie项</span><span id="xhs-cookie-keys">—</span></div>
+            <div class="cookie-detail-row"><span>来源</span><span id="xhs-cookie-source">—</span></div>
+            <div class="cookie-detail-row"><span>预览</span><code id="xhs-cookie-preview">—</code></div>
+          </div>
+          </div>
+        </article>
+        <article class="panel signal-collect-panel">
+          <header><div><span>采集条件</span><h3>用户、关键词、领域并列</h3></div><b class="status-chip" id="collection-status">待采集</b></header>
+          <p class="form-hint">三项都选填，至少填一项。同时填写时按并集分别取回、去重合并，不会拼成一条查询。</p>
+          <div class="signal-condition-grid">
+            <label class="signal-condition"><span>用户 <em>选填</em></span><input id="signal-user" placeholder="昵称 / 小红书号"></label>
+            <label class="signal-condition"><span>用户搜索方式</span><select id="signal-user-mode"><option value="exact">精准匹配</option><option value="fuzzy">模糊匹配</option></select></label>
+            <label class="signal-condition"><span>关键词 <em>选填</em></span><input id="signal-keyword" placeholder="例如：AI Agent 产品经理"></label>
+            <label class="signal-condition"><span>领域 <em>选填</em></span><input id="signal-domain" placeholder="例如：职场效率"></label>
+          </div>
+          <div class="form-row signal-collect-options">
+            <label><span>排序方式</span><select id="xhs-sort"><option value="0">综合排序</option><option value="1">最新发布</option><option value="2">最多点赞</option><option value="3">最多评论</option><option value="4">最多收藏</option></select></label>
+            <label><span>采集数量</span><select id="xhs-limit"><option value="5">5 条</option><option value="10">10 条</option><option value="20" selected>20 条</option><option value="30">30 条</option><option value="50">50 条</option></select></label>
+          </div>
+          <button class="primary-button full" id="signal-collect">开始并列采集 <b>→</b></button>
+        </article>
+        <article class="panel collection-record-panel">
+          <header><div><span>采集记录</span><h3>每次采集单独留档</h3></div><button class="text-button" id="collection-clear" type="button">清空记录</button></header>
+          <div class="collection-run-list" id="collection-run-list"><div class="result-card muted">还没有采集记录。填写上方条件，开始第一次采集。</div></div>
+        </article>
+        <div class="module-toolbar compact signal-feed-toolbar">
+          <div><span>本次采集</span><h2 id="signal-feed-title">本次采集内容</h2><p id="signal-feed-meta">从上方选择一条采集记录，或开始新的采集。</p></div>
+          <div class="filter-controls" aria-label="信号列表筛选">
+            <label><span>排序指标</span>
+              <select id="signal-sort">
+                <option value="latest">最近入库</option>
+                <option value="save_potential">收藏率潜质最高</option>
+                <option value="like_potential">点赞率潜质最高</option>
+                <option value="comment_potential">有效评论率潜质最高</option>
+                <option value="share_potential">转发率潜质最高</option>
+                <option value="quality">内容质量最高</option>
+                <option value="risk_low">风险最低</option>
+              </select>
+            </label>
+            <label><span>呈现数量</span>
+              <select id="signal-display-limit">
+                <option value="5">5 条</option>
+                <option value="10">10 条</option>
+                <option value="20" selected>20 条</option>
+                <option value="30">30 条</option>
+                <option value="50">50 条</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="analysis-notice" role="note"><strong>当前状态：规则基线·未校准</strong><span>潜质分用于同队列排序；预估区间不是效果承诺。视觉、视频或曝光数据缺失时，置信度会自动降低。</span></div>
+        <details class="metric-help">
+          <summary>这些潜质分数怎么读？</summary>
+          <div class="metric-help-grid">
+            <div><b>点赞潜质</b><p>内容让人愿意点赞的相对得分，不是点赞量，也不是点赞概率。</p></div>
+            <div><b>收藏潜质</b><p>内容值得保存复用的相对得分，清单、步骤和判断标准通常更高。</p></div>
+            <div><b>有效评论潜质</b><p>引发有信息量评论的相对得分，不是评论总数；短评、表情不计入“有效”。</p></div>
+            <div><b>转发潜质</b><p>内容被转给具体对象的相对得分，主要看对象感和关系用途。</p></div>
+          </div>
+          <p class="muted">分数 0–100 只在本地同平台、同形式、已分析信号中比较；“基线预估”是规则模型估算的互动率，区间表示不确定性；“队列前 X%”不是全平台排名。当前为冷启动未校准基线，不能当成平台流量承诺。</p>
+        </details>
+        <div class="result-list" id="signal-list"></div>
+        <details class="manual-evidence-details">
+          <summary>手动补一条证据 <span>看到的原话 / 评论，单独存为一条采集记录</span></summary>
+          <div class="form-stack">
+            <label><span>笔记标题或用户原话</span><input id="manual-title" placeholder="保留原始表达"></label>
+            <label><span>摘要 / 评论 / 观察</span><textarea id="manual-content" placeholder="区分事实、观察与推断"></textarea></label>
+            <label><span>来源链接（可选）</span><input id="manual-url" placeholder="https://"></label>
+            <button class="secondary-button full" id="manual-save">保存为手动证据</button>
+          </div>
+        </details>
+      </section>
+
+      <section class="workspace-module" id="view-factory">
+        <div class="module-toolbar"><div><span>内容工厂</span><h2>文案定稿，再让配图跟上</h2><p>先改到你自己愿意发的程度，再调用你的模型生成配图；下方预览就是发布时的样子。</p></div><button class="secondary-button" data-open-providers>配置模型 API</button></div>
+        <div id="job-empty" class="empty-panel">
+          <span>内容任务</span><h3>先选择一张选题卡</h3><p>系统会生成标题、钩子、正文初稿和视觉任务。</p><button class="primary-button go" data-view="trends">前往选题工作台</button>
+        </div>
+        <section class="visual-learning" id="visual-learning" aria-live="polite">
+          <header>
+            <div><span>本批视觉学习</span><h3 id="visual-learning-title">等待采集封面</h3><p id="visual-learning-meta">采集完成后会自动分析本批封面，并把可借鉴的视觉结构带进配图生成。</p></div>
+            <div class="visual-learning-actions">
+              <b class="status-chip" id="visual-learning-status">尚无数据</b>
+              <button class="text-button" id="visual-reanalyze" hidden>重新分析本批</button>
+            </div>
+          </header>
+          <div id="visual-learning-body" class="visual-learning-body">
+            <p class="muted">还没有视觉分析。先到信号采集完成一批带封面的内容。</p>
+          </div>
+        </section>
+        <div id="job-editor" class="factory-shell hidden">
+          <aside class="factory-rail">
+            <span>当前任务</span><strong id="job-topic">—</strong>
+            <ol><li class="done">选题确认</li><li class="done">标题与钩子</li><li class="active">正文与配图</li><li>预览发布</li></ol>
+            <button class="secondary-button full" data-open-providers>配置模型 API</button>
+            <button class="text-button" id="copy-packet">复制网页 AI 任务包</button>
+          </aside>
+          <div class="factory-stage">
+            <div class="task-progress hidden" id="job-draft-progress" role="status" aria-live="polite">
+              <div class="task-progress-head"><span id="job-draft-message">模板初稿已就绪，正在补全豆包初稿</span><b id="job-draft-percent">0%</b></div>
+              <div class="task-progress-track"><i id="job-draft-bar"></i></div>
+              <div class="task-progress-meta"><span>豆包完成后自动替换为更完整的标题与正文；你手动改过的内容不会被覆盖。</span><span id="job-draft-elapsed">0s</span></div>
+            </div>
+            <div class="editor-meta"><span id="job-id"></span><span>小红书 · 图文</span><span>本地版本化</span></div>
+            <div class="factory-editor-grid">
+              <div class="factory-copy">
+                <label><span>已选标题</span><input id="job-title" maxlength="20"></label>
+                <label><span>已选钩子</span><textarea id="job-hook" rows="3"></textarea></label>
+                <label><span>正文草稿</span><textarea id="job-body" class="body-editor"></textarea></label>
+                <div class="factory-actions"><button class="secondary-button" id="save-job">保存新版本</button><button class="secondary-button" id="factory-polish-copy">豆包重写文案</button><button class="primary-button go" id="go-publish-center">去发布中心 <b>→</b></button></div>
+                <div id="factory-polish-result" class="copy-polish-result hidden"></div>
+              </div>
+              <aside class="xhs-preview-panel" aria-label="小红书发布预览">
+                <header><span>小红书预览</span><b>实时</b></header>
+                <div class="xhs-phone">
+                  <div class="xhs-cover"><img id="preview-cover" alt="" hidden><span id="preview-cover-empty">封面预览</span></div>
+                  <div class="xhs-phone-body">
+                    <h3 id="preview-title">标题会在这里出现</h3>
+                    <p id="preview-text">正文预览会随着编辑实时更新。</p>
+                    <div class="xhs-tags" id="preview-tags"></div>
+                    <footer><span class="mini-avatar">即</span><span>个人账号</span><b>刚刚</b></footer>
+                  </div>
+                </div>
+                <p class="form-hint">预览只在本机渲染，不会触发发布或上传。</p>
+              </aside>
+            </div>
+
+            <section class="image-studio" id="image-studio">
+              <header>
+                <div><span>配图生成</span><h3>一次 3 张，封面 + 内页</h3><p>调用你配置的生图 API；失败不会影响文案，也不会自动重试产生额外费用。</p></div>
+                <b class="status-chip" id="image-provider-state">未配置</b>
+              </header>
+              <div class="image-studio-controls">
+                <label><span>风格</span><select id="image-style"><option value="follow_batch" selected>跟随本批封面（推荐）</option><option value="干净白底信息图">干净白底信息图</option><option value="实拍质感">实拍质感</option><option value="手账拼贴">手账拼贴</option><option value="通勤杂志感">通勤杂志感</option></select></label>
+                <label><span>数量</span><select id="image-count"><option value="3" selected>3 张</option><option value="1">1 张</option><option value="6">6 张</option></select></label>
+                <button class="primary-button" id="generate-images" disabled>生成配图</button>
+              </div>
+              <p class="form-hint" id="image-hint">尚未配置生图 API。配置后可在这里生成；图片只落在本机任务目录。</p>
+              <div class="asset-grid factory-image-grid" id="factory-images"></div>
+              <div class="image-analysis-bar">
+                <input id="vision-image-url" placeholder="留空 = 分析本批采集封面并给当前文案配图方向；填 URL = 只分析这张图">
+                <button class="secondary-button" id="analyze-image">分析本批封面</button>
+              </div>
+              <p class="form-hint">留空会读取最新一批采集封面，结合当前标题和正文生成配图简报；不会上传你的图片。</p>
+              <div class="vision-result" id="vision-result" hidden></div>
+            </section>
+
+            <details class="factory-diagnostics">
+              <summary>写作诊断与网页 AI（可选）</summary>
+              <section class="prediction-console" aria-live="polite">
+                <header>
+                  <div><span>四维潜质</span><strong id="prediction-headline">正在分析当前草稿</strong></div>
+                  <div class="prediction-confidence"><span>预测置信度</span><b id="prediction-confidence">—</b></div>
+                </header>
+                <div class="potential-grid" id="factory-potential-grid"></div>
+                <div class="prediction-explain">
+                  <div><span>当前优势</span><ul id="prediction-strengths"><li>等待文本输入</li></ul></div>
+                  <div><span>优先调整</span><ul id="prediction-actions"><li>等待文本输入</li></ul></div>
+                </div>
+                <p id="prediction-disclaimer">当前为未校准规则基线，仅用于版本比较。</p>
+              </section>
+              <div class="web-model-console">
+                <div>
+                  <span>WEB MODEL AUTOMATION</span>
+                  <strong>调用已登录的 Gemini / ChatGPT 网页版</strong>
+                  <small id="web-model-message">首次使用会打开独立浏览器，请完成一次人工登录。</small>
+                </div>
+                <div class="web-model-controls">
+                  <select id="web-model-provider">
+                    <option value="gemini">Gemini 网页版</option>
+                    <option value="chatgpt">ChatGPT 网页版</option>
+                  </select>
+                  <button class="primary-button" id="run-web-model">用网页 AI 优化</button>
+                </div>
+                <div class="web-model-progress"><i id="web-model-light"></i><span id="web-model-status">待启动</span></div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="workspace-module" id="view-publish">
+        <div class="module-toolbar"><div><span>发布中心</span><h2>选一篇，校对，再发布</h2><p>默认先演练：自动填表并截图，不点发布；切到正式模式才需要二次确认。</p></div><div class="publish-header-actions"><b class="status-chip" id="publisher-status-chip">检查中</b><b class="status-chip" id="publish-model-chip">豆包</b></div></div>
+        <div class="publish-stepper" id="publish-step-nav">
+          <button type="button" class="is-active" data-publish-step="1"><b>1</b><span>选内容</span></button>
+          <button type="button" data-publish-step="2"><b>2</b><span>改文案 · 定形态</span></button>
+          <button type="button" data-publish-step="3"><b>3</b><span>手机预览 · 确认</span></button>
+        </div>
+
+        <section class="publish-step" data-publish-panel="1">
+          <div class="publish-step-head">
+            <div><span>STEP 1</span><h3>先选一篇要发的内容</h3><p>只显示文案和配图已就绪的任务；点卡片进入下一步。</p></div>
+            <b class="muted" id="publish-job-count">0 篇</b>
+          </div>
+          <div class="publish-pick-toolbar">
+            <input id="publish-job-search" class="publish-search" placeholder="搜标题 / 标签">
+            <span class="form-hint">最多展示最近 6 篇，避免选择过载。</span>
+          </div>
+          <div id="publish-job-list" class="publish-job-strip"><div class="result-card muted">正在读取可发布内容…</div></div>
+        </section>
+
+        <section class="publish-step" data-publish-panel="2" hidden>
+          <div class="publish-step-head">
+            <div><span>STEP 2</span><h3>把标题和正文改顺，再定发布形态</h3><p>右侧先自动检查；不通过时仍可回上一步换内容。</p></div>
+            <div class="publish-step-actions"><button type="button" class="text-button" id="publish-back-to-jobs">← 换一篇</button><button type="button" class="primary-button" id="publish-next-to-final">下一步：预览 <b>→</b></button></div>
+          </div>
+          <div class="publish-edit-layout">
+            <article class="panel publish-copy">
+              <header><div><span>文案</span><h3>标题与正文</h3></div><i class="gate-light" id="gate-light"></i></header>
+              <label><span>标题（≤20 字）</span><input id="publish-edit-title" maxlength="20"></label>
+              <label><span>正文</span><textarea id="publish-edit-body" rows="8"></textarea></label>
+              <label><span>标签（用逗号或空格分隔）</span><input id="publish-edit-tags" placeholder="修图, 通勤, 新手"></label>
+              <div class="publish-copy-actions">
+                <button class="secondary-button" id="publish-preview-refresh">刷新检查</button>
+                <button class="secondary-button" id="publish-polish-copy">豆包二次校对</button>
+                <button class="primary-button" id="save-publish-copy">保存修改</button>
+              </div>
+              <div id="publish-issues" class="publish-issues hidden" aria-live="polite"></div>
+              <div id="publish-polish-result" class="copy-polish-result hidden"></div>
+            </article>
+            <aside class="panel publish-setup">
+              <header><div><span>发布设置</span><h3>账号与形态</h3></div><b id="publish-preview-state">待加载</b></header>
+              <div id="publish-readiness" class="publish-readiness"></div>
+              <div id="publish-blockers" class="result-list"></div>
+              <fieldset class="publish-form-options">
+                <legend>发布形态</legend>
+                <label class="publish-form-option"><input type="radio" name="publish-form" value="image_text" checked><span><strong>图文笔记</strong><small>图片 + 标题 + 正文</small></span></label>
+                <label class="publish-form-option"><input type="radio" name="publish-form" value="image_only"><span><strong>纯图笔记</strong><small>只发图片，标题正文可留空</small></span></label>
+                <label class="publish-form-option is-disabled"><input type="radio" name="publish-form" value="video" disabled><span><strong>视频</strong><small>本期不支持</small></span></label>
+              </fieldset>
+              <label><span>运行方式</span>
+                <select id="publish-run-mode">
+                  <option value="dry_run" selected>演练（填表 + 截图，不发布）</option>
+                  <option value="live">正式发布（最终仍需人工确认）</option>
+                </select>
+              </label>
+              <label><span>已保存账号（可选）</span>
+                <select id="publish-saved-account">
+                  <option value="">当前浏览器账号</option>
+                </select>
+              </label>
+              <p class="form-hint" id="publish-saved-account-hint">选择已保存账号会先恢复它的登录态；账号是否为目标账号，仍会在手机预览里让你确认。</p>
+              <button class="primary-button full" id="prepare-publish" disabled>打开浏览器并读取账号 <b>→</b></button>
+              <p class="form-hint" id="publish-run-hint">演练只会填表并截图；正式发布会先读取账号，再让你确认。</p>
+            </aside>
+          </div>
+        </section>
+
+        <section class="publish-step" data-publish-panel="3" hidden>
+          <div class="publish-step-head">
+            <div><span>STEP 3</span><h3>像用户一样看一遍，再确认</h3><p>账号不对、封面不对、文案不顺，都先退回去改。</p></div>
+            <button type="button" class="text-button" id="publish-back-to-edit">← 返回修改</button>
+          </div>
+          <div class="publish-final-layout">
+            <div class="phone-stage">
+              <div class="phone-frame">
+                <div class="phone-status"><span>小红书</span><b>笔记预览</b></div>
+                <div class="xhs-phone-cover"><img id="publish-preview-cover" alt="" hidden><span id="publish-preview-cover-empty">选择一张封面</span></div>
+                <div class="xhs-phone-body">
+                  <div class="xhs-phone-author"><img id="publish-preview-avatar" alt="" hidden><strong id="publish-preview-author">当前账号</strong></div>
+                  <h3 id="publish-preview-title">还没有可发布的内容</h3>
+                  <p id="publish-preview-text">先在内容工厂完成一篇文案。</p>
+                  <div class="xhs-tags" id="publish-preview-tags"></div>
+                </div>
+                <div class="xhs-phone-stats"><span>♡ 赞</span><span>☆ 收藏</span><span>💬 评论</span></div>
+              </div>
+              <p class="form-hint">手机比例预览，仅用于核对内容；真实发布以小红书页面为准。</p>
+              <div class="phone-publish-wrap">
+                <button type="button" class="danger-button full" id="phone-publish" hidden>发布到小红书 <b>→</b></button>
+                <span class="form-hint" id="phone-publish-hint"></span>
+              </div>
+            </div>
+            <aside class="panel publish-final">
+              <header><div><span>最后一步</span><h3>核对账号并确认</h3></div><b class="status-chip" id="publish-final-state">待启动</b></header>
+              <div id="publish-account-card" class="publish-account-card hidden">
+                <img id="publish-account-avatar" alt="" hidden>
+                <div><span>浏览器当前登录</span><strong id="publish-account-name">—</strong><small id="publish-account-state">正在读取…</small></div>
+              </div>
+              <label id="publish-account-confirm-row" class="publish-account-confirm hidden"><input type="checkbox" id="publish-account-confirm"><span>我确认是这个账号，发布到它</span></label>
+              <div class="publish-final-checklist">
+                <p>发布前核对</p>
+                <ol>
+                  <li>头像和昵称是目标账号</li>
+                  <li>封面、图片顺序和数量</li>
+                  <li>标题、正文和标签</li>
+                </ol>
+                <small>演练只截图；正式发布会再确认一次。</small>
+              </div>
+              <div class="gate-visual compact"><div><span>浏览器会话</span><strong id="publish-session-state">尚未启动</strong><p id="publish-session-message">点第二步的按钮后，这里会显示上传和填表进度。</p></div></div>
+              <img id="publish-session-shot" class="publish-shot hidden" alt="发布页面预览截图">
+              <div class="gate-actions"><button class="secondary-button" id="cancel-publish" disabled>取消会话</button><button class="danger-button" id="open-confirm" disabled>确认并发布</button></div>
+              <p class="form-hint" id="publish-final-hint">演练模式不会出现“确认并发布”。</p>
+            </aside>
+          </div>
+        </section>
+
+        <details class="publish-advanced">
+          <summary>高级：发布包、检查项、回收与历史 <span>主流程不需要展开</span></summary>
+          <div class="publish-layout">
+            <article class="panel publish-package" id="publish-prepare">
+              <header><div><span>发布包</span><h3>素材与发布形态</h3></div></header>
+              <div id="publish-job-summary" class="publish-summary muted">请先在内容工厂创建任务。</div>
+              <label><span>发布形态</span>
+                <select id="publish-mode">
+                  <option value="text_image">文字配图（平台根据文案生成图片）</option>
+                  <option value="image_text">上传自有图片（使用本任务的素材）</option>
+                </select>
+              </label>
+              <label class="upload-zone" for="publish-images">
+                <input id="publish-images" type="file" accept=".png,.jpg,.jpeg,.webp" multiple>
+                <i>＋</i><strong>上传图片素材</strong><span>支持 PNG / JPG / WEBP，1—18 张；「上传自有图片」形态必须至少 1 张</span>
+              </label>
+              <div class="asset-grid" id="asset-grid"></div>
+            </article>
+            <article class="panel" id="publish-checks">
+              <header><div><span>检查</span><h3 id="gate-title">发布前检查</h3></div><button class="text-button" id="refresh-gate">刷新</button></header>
+              <div class="result-list" id="gate-checks"><div class="result-card muted">请先在内容工厂选中一个任务。</div></div>
+            </article>
+          </div>
+          <div class="two-column">
+            <article class="panel">
+              <header><div><span>档位</span><h3>发布档位</h3></div><span class="muted" id="frequency-hint">读取中…</span></header>
+              <div class="form-stack">
+                <label><span>每日发布次数</span>
+                  <select id="publish-frequency">
+                    <option value="0">0 次（只准备不发布）</option>
+                    <option value="1" selected>1 次/日</option>
+                    <option value="2">2 次/日（需稳定性判定通过）</option>
+                  </select>
+                </label>
+                <label><span>调整原因（必须填写）</span><input id="frequency-reason" placeholder="例如：连续两周无重复发布与异常"></label>
+                <label><span>操作人</span><input id="frequency-operator" placeholder="运营负责人"></label>
+                <span class="form-hint">修改后自动保存</span>
+              </div>
+            </article>
+            <article class="panel">
+              <header><div><span>自检</span><h3>发布能力自检（preflight）</h3></div></header>
+              <div class="result-list" id="preflight-checks"></div>
+            </article>
+          </div>
+          <div class="two-column">
+            <article class="panel" id="publish-recovery">
+              <header><div><span>回收</span><h3>待回收结果</h3></div></header>
+              <div class="result-list" id="recovery-list"><div class="result-card muted">暂无待回收任务。</div></div>
+            </article>
+            <article class="panel">
+              <header><div><span>结果</span><h3>结果录入</h3></div></header>
+              <div class="form-stack">
+                <label><span>发布会话</span><select id="outcome-session"></select></label>
+                <label><span>时间窗</span>
+                  <select id="outcome-window">
+                    <option value="24">24 小时</option>
+                    <option value="72">72 小时</option>
+                    <option value="168">7 天</option>
+                  </select>
+                </label>
+                <div class="form-row">
+                  <label><span>曝光（可选）</span><input id="outcome-impressions" type="number" min="0" placeholder="无曝光分母时留空"></label>
+                  <label><span>点赞</span><input id="outcome-likes" type="number" min="0"></label>
+                </div>
+                <div class="form-row">
+                  <label><span>收藏</span><input id="outcome-saves" type="number" min="0"></label>
+                  <label><span>评论</span><input id="outcome-comments" type="number" min="0"></label>
+                </div>
+                <label><span>转发</span><input id="outcome-shares" type="number" min="0"></label>
+                <button class="secondary-button full" id="save-outcome">保存回收数据</button>
+              </div>
+            </article>
+          </div>
+          <div class="module-toolbar compact"><div><span>发布日历</span><h2>发布日历（近 14 天）</h2><p>按发布会话的真实创建时间统计，不是计划表。</p></div></div>
+          <div class="result-list" id="publish-calendar"></div>
+          <div class="module-toolbar compact"><div><span>待核对</span><h2>结果未知待人工核对</h2><p>系统不会自动重发；核对后由人工标记处置结果。</p></div></div>
+          <div class="result-list" id="unknown-list"><div class="result-card muted">没有待核对会话。</div></div>
+          <div class="module-toolbar compact"><div><span>发布记录</span><h2>发布记录</h2></div></div>
+          <div class="result-list" id="publish-history"></div>
+        </details>
+      </section>
+
+      <section class="workspace-module" id="view-trends">
+        <div class="module-toolbar">
+          <div><span>选题工作台</span><h2>今天发什么，一页决定</h2><p>系统先把热点、模板与选题卡排好序；你只需补上账号风格，再决定写哪一条。</p></div>
+          <div class="filter-controls">
+            <label><span>热点判定人</span><input id="trend-operator" placeholder="你的名字，仅用于人工确认留痕"></label>
+            <label><span>热点关键词</span><input id="trend-keywords" placeholder="例如：通勤穿搭,护肤"></label>
+            <label><span>业务窗口</span>
+              <select id="trend-window-filter">
+                <option value="24h" selected>24 小时</option>
+                <option value="72h">72 小时</option>
+                <option value="7d">7 天</option>
+              </select>
+            </label>
+            <label><span>候选分层</span>
+              <select id="trend-tier-filter">
+                <option value="" selected>全部分层</option>
+                <option value="hot_candidate">真热点候选</option>
+                <option value="high_value_candidate">高价值候选</option>
+                <option value="observing">持续观察</option>
+                <option value="low_priority">低优先级</option>
+              </select>
+            </label>
+            <button class="secondary-button" id="trend-run-task">抓取今日热点候选</button>
+            <button class="secondary-button" id="trend-refresh">刷新</button>
+          </div>
+        </div>
+        <div class="analysis-notice" role="note"><strong>信号采集 ≠ 热点采集</strong><span>信号采集按用户/关键词/领域收集受众证据，用于生成选题；热点采集只抓近期高热笔记并做趋势评分，候选必须由「热点判定人」人工确认。上方关键词只影响热点任务，不会触发信号采集。</span></div>
+        <div class="planner-grid">
+          <article class="panel style-panel">
+            <header><div><span>账号风格</span><h3>让推荐先认识你</h3></div><b class="status-chip" id="style-status">未保存</b></header>
+            <div class="form-row">
+              <label><span>领域 / 细分</span><input id="style-domain" maxlength="80" placeholder="例如：通勤穿搭·小个子"></label>
+              <label><span>账号属性</span><input id="style-industry" maxlength="80" placeholder="例如：职场博主 / 买手 / 主理人"></label>
+            </div>
+            <label class="full"><span>目标人群</span><input id="style-audience" maxlength="80" placeholder="例如：不会修图的小个子女生"></label>
+            <div class="form-row">
+              <label><span>语气</span><select id="style-tone"><option value="朋友式分享">朋友式分享</option><option value="专业拆解">专业拆解</option><option value="犀利观点">犀利观点</option><option value="温柔陪伴">温柔陪伴</option></select></label>
+              <label><span>视觉</span><select id="style-visual"><option value="实拍质感">实拍质感</option><option value="信息图">信息图</option><option value="手账拼贴">手账拼贴</option><option value="干净白底">干净白底</option></select></label>
+            </div>
+            <button class="secondary-button full" id="save-style">保存账号风格</button>
+            <p class="form-hint" id="style-context">选题卡与正文会以这里的账号属性为主；经营简报只补充 90 天目标和内容边界。</p>
+          </article>
+          <article class="panel planner-brief">
+            <header><div><span>自动排序</span><h3>今天最值得发的 3 条</h3></div><b class="status-chip" id="planner-count">暂无</b></header>
+            <div class="planner-picks" id="planner-picks"><div class="result-card muted">正在汇总热点、模板与选题卡…</div></div>
+          </article>
+        </div>
+        <div class="module-toolbar compact planner-toolbar">
+          <div><span>选题卡</span><h2>把推荐变成可写的任务</h2><p>每张卡都保留证据、差异角度和“只有你能写”的经历位。</p></div>
+          <button class="primary-button" id="generate-topics">按当前账号生成选题卡</button>
+        </div>
+<div class="topic-planner-controls">
+          <div class="command-bar slim"><span>◇</span><input id="topic-focus" placeholder="可选：指定本轮主题；留空则使用经营简报"></div>
+          <label><span>本轮优先指标</span>
+            <select id="topic-target">
+              <option value="save_rate">优先提升收藏潜质</option>
+              <option value="like_rate">优先提升点赞潜质</option>
+              <option value="valid_comment_rate">优先提升有效评论潜质</option>
+              <option value="share_rate">优先提升转发潜质</option>
+            </select>
+          </label>
+        </div>
+        <div class="task-progress hidden" id="topic-progress" role="status" aria-live="polite">
+          <div class="task-progress-head"><span id="topic-progress-message">正在准备选题生成</span><b id="topic-progress-percent">0%</b></div>
+          <div class="task-progress-track"><i id="topic-progress-bar"></i></div>
+          <div class="task-progress-meta"><span>豆包生成通常需要 20—40 秒；完成后会自动刷新选题池。</span><span id="topic-progress-elapsed">0s</span></div>
+        </div>
+        <div class="task-progress compact hidden" id="topic-create-progress" role="status" aria-live="polite">
+          <div class="task-progress-head"><span id="topic-create-message">正在创建内容任务</span><b id="topic-create-percent">0%</b></div>
+          <div class="task-progress-track"><i id="topic-create-bar"></i></div>
+        </div>
+        <div class="topic-batch-bar" id="topic-batch-bar">
+          <label class="topic-select-all"><input type="checkbox" id="topic-select-all"><span>全选</span></label>
+          <span id="topic-selected-count">已选 0 张</span>
+          <button class="primary-button" id="topic-batch-create" disabled>创建任务</button>
+          <button class="text-button" id="topic-batch-clear">清空</button>
+        </div>
+        <div class="topic-grid" id="topic-list"></div>
+        <div class="module-toolbar compact"><div><span>热点证据</span><h2>候选、模板与人工确认</h2><p>热点默认只作趋势参考；模板仅版权明确可商用时可确认。</p></div></div>
+        <div class="metric-grid" id="trend-summary"></div>
+        <div class="analysis-notice" role="note"><strong>评分口径 trend-rules-v1.0</strong><span>「真热点候选」需人工确认；没有第二次快照不显示增长率；没有曝光分母不输出互动率。</span></div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>候选列表</span><h3>候选列表</h3></div><span class="muted" id="trend-list-hint">按最终优先级排序</span></header>
+            <div class="result-list" id="trend-list"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>模板候选</span><h3>模板候选</h3></div><span class="muted">仅版权明确可商用可确认</span></header>
+            <div class="result-list" id="template-list"></div>
+          </article>
+        </div>
+        <div class="module-toolbar compact"><div><span>候选详情</span><h2>候选详情与人工确认</h2><p>详情区分「当前业务窗口评分」与历史评分，并展示快照计数、分母状态与人工判定。</p></div><span class="muted" id="trend-detail-hint">从候选列表点击「查看详情」</span></div>
+        <div class="result-list" id="trend-detail"></div>
+      </section>
+
+      <section class="workspace-module" id="view-accounts">
+        <div class="module-toolbar">
+          <div><span>观察目标</span><h2>目标账号观察</h2><p>观察列表里的账号会按频率保存发布内容与互动；单个账号异常只暂停该账号，不影响其他任务。</p></div>
+          <div class="filter-controls">
+            <button class="secondary-button" id="account-collect-due">刷新到期账号</button>
+            <button class="secondary-button" id="account-refresh">刷新</button>
+          </div>
+        </div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>观察列表</span><h3>观察列表</h3></div><span class="muted" id="account-count-hint">—</span></header>
+            <div class="account-recommend">
+              <div class="form-row">
+                <label><span>按关键词找同行</span><input id="account-recommend-keyword" maxlength="60" placeholder="例如：修图AIGC、拍摄技巧"></label>
+                <button class="secondary-button" id="account-recommend">推荐账号</button>
+              </div>
+              <p class="form-hint" id="account-recommend-hint">输入关键词后会搜索同赛道账号；选择「加入观察」后会记住，内容工厂、发布中心和运营日报会参考它的定位。</p>
+              <div class="result-list" id="account-recommend-list"></div>
+            </div>
+            <div class="form-stack">
+              <div class="form-row">
+                <label><span>账号链接或 ID</span><input id="account-id" placeholder="https://www.xiaohongshu.com/user/profile/..."></label>
+                <label><span>账号名称</span><input id="account-name" placeholder="可留空"></label>
+              </div>
+              <div class="form-row">
+                <label><span>观察目的</span><input id="account-purpose" placeholder="例如：同赛道爆款结构"></label>
+                <label><span>刷新频率</span>
+                  <select id="account-refresh-policy">
+                    <option value="daily">每天</option>
+                    <option value="every_6h">每 6 小时</option>
+                    <option value="manual">手动</option>
+                  </select>
+                </label>
+              </div>
+              <button class="secondary-button full" id="account-create">加入观察列表</button>
+            </div>
+            <div class="result-list" id="account-list"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>账号特征</span><h3>账号特征总结</h3></div><span class="muted" id="account-detail-hint">选择左侧账号</span></header>
+            <div class="result-list" id="account-detail"><div class="result-card muted">尚未选择账号。</div></div>
+          </article>
+        </div>
+        <div class="module-toolbar compact"><div><span>观察提案</span><h2>观察提案</h2><p>目标账号带来的选题必须人工确认后才进入选题池。</p></div></div>
+        <div class="result-list" id="proposal-list"></div>
+      </section>
+
+      <section class="workspace-module" id="view-ops">
+        <div class="module-toolbar">
+          <div><span>运营日报</span><h2>运营日报与准入判定</h2><p>所有比率都带分母；无样本一律显示为 insufficient，不会因为「没坏消息」判定通过。</p></div>
+          <div class="filter-controls">
+            <button class="secondary-button" id="ops-refresh">刷新</button>
+            <button class="secondary-button" id="ops-run-schedule">补跑到期任务</button>
+          </div>
+        </div>
+        <article class="panel creator-panel" id="creator-insights-panel">
+          <header><div><span>创作者平台 · 当前账号</span><h3>账号真实数据与优化方向</h3></div><b class="status-chip" id="creator-insights-status">未加载</b></header>
+          <div class="form-row">
+            <label><span>已保存账号</span><select id="creator-insights-account"></select></label>
+            <button class="secondary-button" id="creator-insights-refresh">刷新真实数据</button>
+          </div>
+          <p id="creator-insights-message">选择已保存的发布账号后，会读取创作者平台的真实曝光、观看、互动和同类分位；数据不会用本机值冒充。</p>
+          <div class="metric-grid" id="creator-insights-metrics"></div>
+          <div class="result-list" id="creator-insights-detail"></div>
+        </article>
+        <article class="panel creator-panel" id="creator-data-panel">
+          <header><div><span>创作者平台</span><h3>只读创作者数据</h3></div><b class="status-chip" id="creator-status">未配置</b></header>
+          <p id="creator-message">尚未配置创作者平台 Cookie；这里不会用本机数据冒充创作者数据。</p>
+          <div class="creator-data" id="creator-data"></div>
+          <button class="secondary-button" id="creator-config-open">配置创作者 Cookie</button>
+        </article>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>检查点</span><h3>今日检查点</h3></div></header>
+            <div class="result-list" id="checkpoint-list"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>准入判定</span><h3>准入判定</h3></div><b class="status-chip" id="gate-verdict">—</b></header>
+            <div class="result-list" id="gate-list"></div>
+          </article>
+        </div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>当日口径</span><h3>今日数据</h3></div><span class="muted" id="daily-date">—</span></header>
+            <div class="metric-grid" id="daily-metrics"></div>
+            <div class="result-list" id="daily-detail"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>周复盘</span><h3>周复盘</h3></div><span class="muted" id="weekly-range">近 7 天</span></header>
+            <div class="result-list" id="weekly-metrics"></div>
+          </article>
+        </div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>定时任务</span><h3>定时任务</h3></div></header>
+            <div class="result-list" id="schedule-list"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>能力取舍</span><h3>能力取舍</h3></div></header>
+            <div class="result-list" id="capability-list"></div>
+          </article>
+        </div>
+        <div class="module-toolbar compact"><div><span>能力与就绪</span><h2>能力与就绪状态</h2><p>来自 /api/health 的实时判定；未就绪项会逐条列出原因，不会显示成绿色的「正常」。</p></div><button class="secondary-button" id="ops-health-refresh">重新检查</button></div>
+        <div class="result-list" id="capability-health"></div>
+      </section>
+
+      <section class="workspace-module" id="view-risk">
+        <div class="module-toolbar">
+          <div><span>风险与异常</span><h2>风险与异常状态</h2><p>限频、熔断、异常页面与人工接管都记录在案；这里只陈述事实与处置动作。</p></div>
+          <button class="secondary-button" id="risk-refresh">刷新</button>
+        </div>
+        <div class="metric-grid" id="risk-metrics"></div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>稳定性</span><h3>稳定性快照</h3></div><span class="muted" id="risk-stability-hint">—</span></header>
+            <div class="result-list" id="risk-stability"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>动作日志</span><h3>最近动作日志</h3></div><span class="muted">已脱敏</span></header>
+            <div class="result-list" id="risk-actions"></div>
+          </article>
+        </div>
+        <div class="module-toolbar compact"><div><span>版权风险</span><h2>版权与素材风险</h2></div></div>
+        <div class="result-list" id="risk-rights"></div>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop hidden" id="onboarding-modal">
+    <div class="confirm-modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+      <span>开始之前</span>
+      <h2 id="onboarding-title">配置 360 智图 API Key</h2>
+      <p>只需一个 360 智图 Key：VLM 用 Gemini 3.8 Flash 读图，生图走 360 生图工坊同源网关，文案用 DeepSeek V4.1 Flash。Key 只保存在本机，不会上传到即创服务器。</p>
+      <ul class="onboarding-list">
+        <li><b>VLM</b><span>Gemini 3.8 Flash · 分析配图结构、画面风险与版式</span></li>
+        <li><b>生图</b><span>360 生图工坊 · 把定稿文案变成 3 张小红书配图</span></li>
+        <li><b>LLM</b><span>DeepSeek V4.1 Flash · 生成标题、正文与标签</span></li>
+      </ul>
+      <p class="form-hint">配置完成并保存后，才能进入工作台。未配置时弹窗不会关闭，也不会跳过。</p>
+      <div><button class="primary-button" id="onboarding-configure">现在配置 Key</button></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="provider-modal">
+    <div class="provider-modal" role="dialog" aria-modal="true" aria-labelledby="provider-title">
+      <header><div><span>本机配置</span><h2 id="provider-title">360 智图</h2></div><button class="text-button" id="provider-close" aria-label="关闭">✕</button></header>
+      <p class="form-hint">一个 Key 同时用于配图、图片理解和文案。Key 只写入本机 data/workspace.json，页面不会回显完整 Key。</p>
+      <section class="provider-single">
+        <label><span>360 智图 API Key</span><input id="provider-api-key" type="password" autocomplete="off" placeholder="粘贴你的 360 智图 API Key"></label>
+        <p class="form-hint" id="provider-key-hint">未配置</p>
+      </section>
+      <div class="provider-model-grid">
+        <article><span>VLM 图片理解</span><strong>Gemini 3.8 Flash</strong><small>分析配图结构、画面风险与版式</small></article>
+        <article><span>生图</span><strong>360 生图工坊</strong><small>与生图工坊同源，生成小红书配图</small></article>
+        <article><span>LLM 文案</span><strong>DeepSeek V4.1 Flash</strong><small>按账号风格生成标题、正文与标签</small></article>
+      </div>
+      <p class="form-hint">接口地址固定为 360 智图网关；生图使用生图工坊同款 360 网关，不需要单独配置地址或模型。</p>
+      <div class="provider-footer"><span id="provider-save-state"></span><button class="primary-button" id="save-providers">保存 Key</button></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="creator-modal">
+    <div class="confirm-modal creator-modal" role="dialog" aria-modal="true" aria-labelledby="creator-modal-title">
+      <span>创作者数据</span>
+      <h2 id="creator-modal-title">配置创作者平台 Cookie</h2>
+      <p>运营日报只读取创作者平台的真实数据。请从已登录的 creator.xiaohongshu.com 复制完整 Cookie；没有配置时不会展示任何推测数字。</p>
+      <label><span>创作者 Cookie</span><textarea id="creator-cookie-input" rows="5" placeholder="web_session=...; access-token-creator=..."></textarea></label>
+      <div><button class="text-button" id="creator-cookie-later">稍后配置</button><button class="primary-button" id="creator-cookie-save">保存并读取</button></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="account-modal">
+    <div class="confirm-modal account-modal" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+      <button type="button" class="account-modal-close" id="account-modal-close" aria-label="关闭账号确认">×</button>
+      <span>账号确认</span>
+      <h2 id="account-modal-title">这次发布到「<span id="account-modal-name">当前账号</span>」吗？</h2>
+      <p>浏览器已经登录了下面的账号。确认是你的账号后，系统才会继续真实发布；如果不是，会先保存当前账号的登录状态，再让你登录新账号。</p>
+      <div class="account-modal-card">
+        <img id="account-modal-avatar" alt="" hidden>
+        <div><small>浏览器当前登录</small><strong id="account-modal-display">—</strong></div>
+      </div>
+      <div class="account-modal-actions">
+        <button type="button" class="secondary-button" id="account-switch">不是，切换账号</button>
+        <button type="button" class="primary-button" id="account-confirm">是，继续发布</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="confirm-modal">
+    <div class="confirm-modal">
+      <span>最终人工确认</span><h2>确认发布这篇小红书笔记？</h2>
+      <p>确认后，Playwright 会在已经自动填写的官方创作后台中点击最终“发布”按钮。该动作会真实影响你的账号。</p>
+      <label class="confirm-check"><input type="checkbox" id="confirm-check"><span>我已在浏览器中核对标题、正文、图片与账号，并确认立即发布。</span></label>
+      <div><button class="secondary-button" id="close-confirm">返回检查</button><button class="danger-button" id="confirm-publish" disabled>确认真实发布</button></div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script src="/static/ui.js?v=20261106-v5"></script>
+  <script src="/static/app.js?v=20261106-v5"></script>
+  <script src="/static/app-ops.js?v=20261106-v5"></script>
+</body>
+</html>
+
+
+
+
+
+
+
+
+

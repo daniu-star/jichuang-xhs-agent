@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "JichuangHybridRAGChunk",
+  "type": "object",
+  "required": [
+    "chunk_id",
+    "title",
+    "title_path",
+    "content",
+    "source",
+    "platforms",
+    "stages",
+    "domain",
+    "content_type",
+    "evidence_labels",
+    "status",
+    "embedding_text"
+  ],
+  "properties": {
+    "chunk_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "title_path": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "content": {
+      "type": "string"
+    },
+    "source": {
+      "type": "object"
+    },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "domain": {
+      "type": "string"
+    },
+    "content_type": {
+      "type": "string"
+    },
+    "evidence_labels": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status": {
+      "enum": [
+        "active",
+        "verification_required",
+        "historical_reference",
+        "blocked_reference"
+      ]
+    },
+    "embedding_text": {
+      "type": "string"
+    }
+  }
+}

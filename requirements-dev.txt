@@ -1,0 +1,10 @@
+-r requirements.txt
+pytest>=9,<10
+
+# 依赖核实结论（2026-11-04，本机 Python 3.12.10 / fastapi 0.141.1 / starlette 1.6.0）：
+# - 项目代码没有直接 import httpx 或 httpx2，只有 FastAPI TestClient 需要 HTTP 客户端；
+# - 本机 starlette.testclient 的源码是 `import httpx2 as httpx`，httpx 仅作为弃用回退
+#   （starlette 的 full extra 同时声明 httpx2>=2.0.0 与 httpx>=0.27,<0.29）；
+# - 因此 httpx2 是测试环境的真实必需依赖，保留并锁定上界；生产 requirements.txt 不包含它。
+# 核对命令：python -c "import inspect, starlette.testclient as t; print([l for l in inspect.getsource(t).splitlines() if 'httpx' in l][:6])"
+httpx2>=2.9,<3

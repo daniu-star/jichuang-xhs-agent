@@ -1,0 +1,245 @@
+schema_version: 1.0.0
+retrieval_pipeline:
+- query_normalization
+- platform_and_stage_detection
+- title_directory_routing
+- dense_embedding_recall
+- fts_keyword_recall
+- metadata_and_policy_filter
+- rrf_fusion
+- optional_rerank
+- context_pack_assembly
+default_limits:
+  title_nodes: 12
+  dense_candidates: 24
+  fts_candidates: 24
+  final_chunks: 6
+  max_context_chars: 8000
+status_policy:
+  active: default
+  verification_required: return_with_warning_and_no_direct_execution
+  historical_reference: exclude_unless_history_or_evolution_query
+  blocked_reference: safety_only_never_as_execution_instruction
+evidence_priority:
+- O1
+- W1
+- C1
+- F1
+- P1
+- V1
+- C2
+- F2
+- E1
+- M1
+- H1
+stage_keywords:
+  risk_compliance:
+  - 合规
+  - 风险
+  - 审核
+  - 版权
+  - 隐私
+  - 危机
+  - 禁止
+  - d1
+  knowledge_governance:
+  - rag
+  - 知识库
+  - 知识治理
+  - 切片
+  - 向量
+  - embedding
+  - 检索
+  - 提示词版本
+  automation_workflow:
+  - 自动化
+  - agent
+  - 工作流
+  - 编排
+  - webhook
+  - api
+  - 幂等
+  - 重试
+  - 状态机
+  analytics_review:
+  - 复盘
+  - 数据分析
+  - 指标
+  - 漏斗
+  - 归因
+  - ab测试
+  - a/b
+  - 实验
+  - 看板
+  publishing_distribution:
+  - 发布
+  - 推流
+  - 流量池
+  - 分发
+  - 搜索流量
+  - 发布时间
+  - 推荐机制
+  paid_growth:
+  - 投流
+  - 投放
+  - 广告
+  - roi
+  - 放量
+  live_streaming:
+  - 直播
+  - 主播
+  - 排品
+  - 场控
+  private_domain_crm:
+  - 私域
+  - 企微
+  - 社群
+  - 朋友圈
+  - crm
+  - 用户分层
+  engagement:
+  - 评论
+  - 私信
+  - 互动
+  - 回复
+  - 舆情
+  conversion:
+  - 转化
+  - 成交
+  - 线索
+  - 销售
+  - 产品阶梯
+  - 咨询
+  editing_packaging:
+  - 剪辑
+  - 包装
+  - 字幕
+  - 封面
+  - 配乐
+  - 划稿
+  interview_shooting:
+  - 采访
+  - 访谈
+  - 拍摄
+  - 镜头
+  - 机位
+  - 灯光
+  - 素材采集
+  script_copy:
+  - 脚本
+  - 正文
+  - 文案
+  - 口播
+  - 图文
+  - 文章结构
+  title_hook:
+  - 标题
+  - 钩子
+  - 开头
+  - 前3秒
+  - 开场
+  topic_planning:
+  - 选题
+  - 母题
+  - 栏目
+  - 热点
+  - 内容排期
+  - 关键词
+  account_positioning:
+  - 账号定位
+  - 定位
+  - 人设
+  - ip人格
+  - 账号战略
+  - 品牌声音
+  user_research:
+  - 用户研究
+  - 用户画像
+  - 竞品
+  - 市场研究
+  - 需求
+  - 痛点
+  business_strategy:
+  - 商业
+  - 项目筛选
+  - 产品诊断
+  - 业务目标
+  - 一人公司
+  - 报价
+  - 谈单
+  - 合同
+  matrix_scaling:
+  - 矩阵
+  - 多账号
+  - 规模化
+  - 团队化
+  asset_management:
+  - 素材管理
+  - 内容资产
+  - 归档
+  - 命名
+  - 资产复用
+platform_keywords:
+  xhs:
+  - 小红书
+  - xhs
+  - 笔记
+  douyin:
+  - 抖音
+  - douyin
+  wechat_mp:
+  - 微信公众号
+  - 公众号
+  - 订阅号
+  - 服务号
+  wechat_channels:
+  - 微信视频号
+  - 视频号
+  bilibili:
+  - 哔哩哔哩
+  - b站
+  - bilibili
+  kuaishou:
+  - 快手
+  tiktok:
+  - tiktok
+  youtube:
+  - youtube
+  linkedin:
+  - linkedin
+  wechat_private:
+  - 企业微信
+  - 企微
+  - 私域
+  - 微信群
+  - 朋友圈
+agent_routes:
+  orchestrator:
+  - business_strategy
+  - knowledge_governance
+  - automation_workflow
+  topic_agent:
+  - account_positioning
+  - user_research
+  - topic_planning
+  - analytics_review
+  title_agent:
+  - title_hook
+  - account_positioning
+  - publishing_distribution
+  copy_agent:
+  - script_copy
+  - title_hook
+  - risk_compliance
+  visual_agent:
+  - editing_packaging
+  - account_positioning
+  - risk_compliance
+  publish_agent:
+  - publishing_distribution
+  - risk_compliance
+  - automation_workflow
+  review_agent:
+  - analytics_review
+  - topic_planning
+  - publishing_distribution

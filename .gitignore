@@ -1,0 +1,62 @@
+.env
+*.env
+!.env.example
+.venv/
+.venv-win/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+node_modules/
+.trae/
+
+# 运行时数据与凭证（绝不入库）
+/data/
+data/*.db
+data/*.db-*
+data/exports/
+data/logs/
+data/assets/
+data/publish_sessions/
+data/browser-profile/
+data/browser-profiles/
+data/xhs_cookie_login/
+data/xhs-login-profile/
+data/web-model-profiles/
+data/web_model_runs/
+data/backups/
+data/scheduler_state*.json
+data/local_token*
+data/workspace.json
+data/workspace.json.tmp
+data/creator_cookie.txt
+data/creator_insights_snapshot.json
+data/generated/
+
+# 生成物与临时文件
+验收记录/ui-smoke/
+验收记录/ui-paths/
+验收记录/real-rollout/
+验收记录/evidence/
+验收记录/*.json
+验收记录/*.log
+验收记录/*.png
+_tmp_*
+*.tmp
+*.log
+*.zip
+
+vendor/Spider_XHS/.env
+vendor/Spider_XHS/node_modules/
+
+# 真实凭证文件（明文 Cookie，绝不入库）
+cookie .md
+cookie.md
+*.cookie
+
+# 知识库构建产物（体积大，按 README 重新生成或单独分发）
+知识库/**/data/*.sqlite
+知识库/**/*.sqlite
+
+# 必需的 RAG 数据库（随仓库分发，保证 clone 后可直接启动）
+!知识库/即创_个人新媒体运营Agent_混合RAG知识库_V1.0/data/hybrid_rag.sqlite

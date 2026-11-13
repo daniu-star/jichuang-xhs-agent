@@ -1,0 +1,127 @@
+name: 即创_个人新媒体运营Agent_混合RAG知识库
+version: 1.0.0
+build_date: '2026-07-29'
+architecture: title_directory + FTS5 + BGE-M3 + Qdrant Local + RRF
+embedding_model: BAAI/bge-m3
+sources:
+- source_id: xixi_course
+  file: XixiIP编导私教班_第1至7课_50万字符深度RAG知识库(3).md
+  sha256: a70601c5316a8d6c7e1c0d21981dc5faf7ef582f3fd33cba5b4ab9ff4ee00fb5
+  front_matter:
+    title: Xixi IP编导私教班全链路新媒体运营RAG知识库（第1—7课）
+    version: 5.0-deep
+    language: zh-CN
+    source_type: 七节视频课程的结构化知识工程与全链路执行稿
+    source_scope:
+    - 第1课《心法认知篇》
+    - 第2课《拍摄剪辑篇》
+    - 第3课《账号定位策划篇》
+    - 第4课《采访实战教学》
+    - 第5课《账号运营与直播》
+    - 第6课《谈单演练篇》
+    - 第7课《编导IP打造》《矩阵号与投放素材》
+    video_count: 7
+    approx_total_duration: 9小时01分钟
+    intended_use:
+    - 新媒体垂直运营知识库
+    - RAG检索增强生成
+    - IP编导Agent
+    - 内容策划Agent
+    - 采访与拍摄Agent
+    - 账号运营与流量Agent
+    - 直播与私域转化Agent
+    - 商务谈单与矩阵放量Agent
+    - 内容生产与流量推广Agent
+    - 矩阵账号治理与投放素材Agent
+    knowledge_layers:
+      C1: 课程明确提出的概念、步骤、清单、案例和经验口径
+      C2: 对视频中的案例、PPT和实操演示进行结构化归纳
+      E1: 严格沿着七课逻辑进行的工程化展开，用于SOP、Agent和RAG落地
+    freshness_policy: 平台规则、审核要求、投流价格、数据阈值、薪资和报价均需在实际使用时二次核验
+  role: 核心方法、编导、内容生产与IP运营
+  default_labels:
+  - C1
+  - C2
+  - E1
+- source_id: full_domain_sop
+  file: 短视频全域新媒体运营SOP_全链路RAG知识库_补充融合增强版(4).md
+  sha256: 83a3b72098f385d90fb127e2ceec9c676839447edae3f870147f1c492609a66b
+  front_matter:
+    title: 短视频与全域新媒体运营孵化SOP全链路RAG知识库（补充融合版）
+    version: 2026-07 补充材料融合增强版
+    knowledge_domain: 短视频运营 / 抖音孵化 / 小红书 / 创始人IP / 直播 / 投流 / 私域 / CRM会员 / 社群 / 裂变
+      / 活动PMO / 数据经营 / 组织管理 / 自动化
+    source_scope: 原知识库293份资产 + 补充包236份资产 + 当前官方平台与法规资料 + 工程化重构
+    source_asset_count: 529
+    usage: RAG检索、Agent编排、运营团队培训、项目交付、SOP审计、数据复盘、活动管理、CRM与会员经营
+    language: zh-CN
+  role: 综合SOP、案例、治理、增长与组织执行
+  default_labels:
+  - F1
+  - F2
+  - E1
+- source_id: distribution_rules_unverified
+  file: 推流规则(1).md
+  sha256: 8140335916519410083980397e60c44760bb104351b1b07e7d90058d0c71f4a4
+  front_matter: {}
+  role: 平台算法假设与待核验规则，禁止直接作为确定事实
+  default_labels:
+  - M1
+- source_id: automation_ops
+  file: 自动化新媒体运营_RAG知识库_25万字_完整版(3).md
+  sha256: feb76458aeadad0e122196d2dd754194254394a53947ed9e2b95a18b4fa602d7
+  front_matter:
+    title: 自动化新媒体运营全链路RAG知识库
+    version: 1.0.0
+    language: zh-CN
+    build_date: 2026-07-15
+    knowledge_type: 自动化运营SOP、Agent编排、RAG知识工程、矩阵治理、平台发布与数据闭环
+    approx_target_chars: 250000
+    primary_sources:
+    - 《一人公司×数字游民：AI时代的个人自由操作系统》（2026年4月第一版）
+    - Xixi IP编导私教班第1至7课深度RAG知识库
+    external_sources:
+    - n8n官方文档
+    - Notion Developers官方文档
+    - Airtable官方文档
+    - Make Developers官方文档
+    - Buffer Developers官方文档
+    - OpenAI Developers官方文档
+    - YouTube Data API官方文档
+    - TikTok for Developers官方文档
+    - LinkedIn API官方文档
+    - 抖音开放平台官方文档
+    - 哔哩哔哩开放平台官方文档
+    - 小红书开放平台官方文档
+    intended_use:
+    - 自动化新媒体运营Agent
+    - 内容策划与生产Agent
+    - 多平台矩阵运营中台
+    - RAG检索增强生成
+    - 一人公司与小团队内容工厂
+    - 社媒发布、互动、线索与复盘自动化
+    source_labels:
+      P1: PDF明确提出或可直接归纳的内容
+      V1: 七节新媒体课程知识库中的方法与流程
+      W1: 官方互联网文档补充
+      E1: 为落地Agent、工作流和数据系统所做的工程化设计
+    freshness_policy: 平台接口、权限、配额、审核、价格与政策均可能变化，实施前必须核验官方文档
+  role: Agent编排、自动化、发布、数据与知识治理
+  default_labels:
+  - P1
+  - V1
+  - W1
+  - E1
+statistics:
+  raw_chunks: 5940
+  exact_duplicate_chunks_removed: 3563
+  template_duplicate_chunks_removed: 202
+  reusable_template_cards: 2
+  final_chunks: 2175
+  title_nodes: 6986
+  source_gaps: 11
+status_policy:
+  active: default_retrieval
+  verification_required: warning_required
+  historical_reference: history_only
+  blocked_reference: safety_only

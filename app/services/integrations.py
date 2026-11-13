@@ -1,0 +1,592 @@
+"""本机工作区配置：账号风格、模型 Provider、创作者 Cookie。
+
+原则：
+- 只写本机 ``data/`` 目录，绝不返回明文 API Key / Cookie；
+- 没有配置时返回明确的 ``configured=false``，不伪造数据；
+- 外部调用只允许 http(s)，超时、响应大小和错误信息都做边界处理。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import mimetypes
+import os
+import re
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Iterable
+
+from app.config import settings
+
+LOGGER = logging.getLogger(__name__)
+
+WORKSPACE_FILE = settings.data_dir / "workspace.json"
+CREATOR_COOKIE_FILE = settings.data_dir / "creator_cookie.txt"
+PROVIDER_KINDS = ("llm", "vlm", "image")
+PROVIDER_LABELS = {
+    "llm": "文案 LLM",
+    "vlm": "图片理解 VLM",
+    "image": "配图生成",
+}
+API_BASE_URL = "http://api.360.cn/v1"
+MODEL_DEFAULTS = {
+    # 用户指定 image 2.6；该模型当前在 360 网关上偶发上游 Forbidden，
+    # generate_images 会按 IMAGE_FALLBACKS 自动降级，避免整条生图链路不可用。
+    "image": "microsoft/mai-image-2.6",
+    "vlm": "google/gemini-3.8-flash",
+    "llm": "bytedance/doubao-seed-2-1-pro",
+}
+IMAGE_FALLBACKS = ("openai/gpt-image-2.5-flare",)
+MAX_IMAGE_BYTES = 12 * 1024 * 1024
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+DEFAULT_TIMEOUT = 120
+
+
+class IntegrationError(RuntimeError):
+    """可读的集成错误；前端直接展示 message，不展示堆栈或密钥。"""
+
+
+_API_KEY_RE = re.compile(r"^[\x21-\x7e]{4,800}$")
+
+
+def is_valid_api_key(value: str) -> bool:
+    """API Key 必须是可放进 HTTP Header 的可见 ASCII 字符。
+
+    360/OpenAI 兼容网关使用 ``Authorization: Bearer <key>``，中文、空格、
+    省略号或掩码都会在构造请求时失败；这里提前给出可操作的错误。
+    """
+    clean = (value or "").strip()
+    return bool(clean and _API_KEY_RE.fullmatch(clean))
+
+
+def invalid_api_key_message() -> str:
+    return "API Key 只能包含英文、数字和符号，不能包含中文、空格或掩码；请重新粘贴 360 控制台生成的 Key"
+
+
+def _empty_provider(kind: str = "image") -> dict[str, Any]:
+    return {
+        "base_url": API_BASE_URL,
+        "api_key": "",
+        "model": MODEL_DEFAULTS.get(kind, ""),
+        "size": "1024x1536" if kind == "image" else "",
+        "enabled": False,
+    }
+
+
+def _default_workspace() -> dict[str, Any]:
+    return {
+        "version": 2,
+        "api_key": "",
+        "account_style": {
+            "industry": "",
+            "domain": "",
+            "tone": "",
+            "visual_style": "",
+            "audience": "",
+        },
+        "providers": {kind: _empty_provider(kind) for kind in PROVIDER_KINDS},
+    }
+
+
+def _merge(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    result = json.loads(json.dumps(base))
+    for key, value in (incoming or {}).items():
+        if key == "providers" and isinstance(value, dict):
+            for kind, provider in value.items():
+                if kind in PROVIDER_KINDS and isinstance(provider, dict):
+                    result["providers"][kind].update(provider)
+        elif key == "account_style" and isinstance(value, dict):
+            result["account_style"].update(value)
+        elif key in result and not isinstance(value, dict):
+            result[key] = value
+    return result
+
+
+def _workspace_key(data: dict[str, Any]) -> str:
+    key = str(data.get("api_key") or "").strip()
+    if key:
+        return key
+    for kind in ("image", "vlm", "llm"):
+        key = str(data["providers"][kind].get("api_key") or "").strip()
+        if key:
+            return key
+    return (
+        os.getenv("JICHUANG_360_API_KEY", "").strip()
+        or os.getenv("JICHUANG_IMAGE_API_KEY", "").strip()
+    )
+
+
+def load_workspace() -> dict[str, Any]:
+    data = _default_workspace()
+    if WORKSPACE_FILE.exists():
+        try:
+            stored = json.loads(WORKSPACE_FILE.read_text(encoding="utf-8"))
+            if isinstance(stored, dict):
+                data = _merge(data, stored)
+        except (OSError, ValueError):
+            # 配置损坏时保持默认值；调用方会看到 configured=false，不会猜测密钥。
+            pass
+    unified_key = _workspace_key(data)
+    for kind in PROVIDER_KINDS:
+        provider = data["providers"][kind]
+        provider["api_key"] = unified_key
+        provider["base_url"] = API_BASE_URL
+        provider["model"] = os.getenv(
+            f"JICHUANG_360_{kind.upper()}_MODEL", MODEL_DEFAULTS[kind]
+        ).strip()
+        provider["enabled"] = bool(unified_key)
+    data["api_key"] = unified_key
+    return data
+
+
+def _write_workspace(data: dict[str, Any]) -> None:
+    WORKSPACE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temp = WORKSPACE_FILE.with_suffix(".json.tmp")
+    temp.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    try:
+        os.chmod(temp, 0o600)
+    except OSError:
+        pass
+    temp.replace(WORKSPACE_FILE)
+
+
+def mask_key(value: str) -> str:
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    if len(clean) <= 8:
+        return "••••"
+    return f"••••{clean[-4:]}"
+
+
+def public_workspace() -> dict[str, Any]:
+    data = load_workspace()
+    unified_key = data["api_key"]
+    key_valid = is_valid_api_key(unified_key)
+    providers = {}
+    for kind in PROVIDER_KINDS:
+        provider = data["providers"][kind]
+        providers[kind] = {
+            "label": PROVIDER_LABELS[kind],
+            "base_url": provider["base_url"],
+            "model": provider["model"],
+            "size": provider["size"],
+            "enabled": bool(provider["enabled"]),
+            "configured": bool(unified_key) and key_valid,
+            "api_key_set": bool(unified_key),
+            "api_key_valid": key_valid,
+            "api_key_hint": mask_key(unified_key),
+        }
+    return {
+        "account_style": data["account_style"],
+        "providers": providers,
+        "api_key_set": bool(unified_key),
+        "api_key_valid": key_valid,
+        "needs_key_fix": bool(unified_key) and not key_valid,
+        "api_key_hint": mask_key(unified_key),
+        "configured": bool(unified_key) and key_valid,
+        "onboarding_required": not (bool(unified_key) and key_valid),
+        "base_url": API_BASE_URL,
+        "models": dict(MODEL_DEFAULTS),
+    }
+
+
+def update_workspace(payload: dict[str, Any]) -> dict[str, Any]:
+    data = load_workspace()
+    incoming_keys: list[str] = []
+    raw_key = str(payload.get("api_key") or "").strip()
+    if raw_key and not raw_key.startswith("••••"):
+        incoming_keys.append(raw_key)
+    providers = payload.get("providers")
+    if isinstance(providers, dict):
+        for kind, incoming in providers.items():
+            if kind not in PROVIDER_KINDS or not isinstance(incoming, dict):
+                continue
+            provider_key = str(incoming.get("api_key") or "").strip()
+            if provider_key and not provider_key.startswith("••••"):
+                incoming_keys.append(provider_key)
+    for candidate in incoming_keys:
+        if not is_valid_api_key(candidate):
+            raise IntegrationError(invalid_api_key_message())
+
+    style = payload.get("account_style")
+    if isinstance(style, dict):
+        for key in ("industry", "domain", "tone", "visual_style", "audience"):
+            if key in style:
+                data["account_style"][key] = str(style[key]).strip()[:200]
+
+    if raw_key and not raw_key.startswith("••••"):
+        data["api_key"] = raw_key[:800]
+
+    if isinstance(providers, dict):
+        for kind, incoming in providers.items():
+            if kind not in PROVIDER_KINDS or not isinstance(incoming, dict):
+                continue
+            provider = data["providers"][kind]
+            if "size" in incoming:
+                provider["size"] = str(incoming["size"]).strip()[:40]
+            provider_key = str(incoming.get("api_key") or "").strip()
+            if provider_key and not provider_key.startswith("••••"):
+                data["api_key"] = provider_key[:800]
+            if incoming.get("clear_api_key"):
+                data["api_key"] = ""
+
+    unified_key = str(data.get("api_key") or "").strip()
+    for kind in PROVIDER_KINDS:
+        provider = data["providers"][kind]
+        provider["api_key"] = unified_key
+        provider["base_url"] = API_BASE_URL
+        provider["model"] = MODEL_DEFAULTS[kind]
+        provider["enabled"] = bool(unified_key) and is_valid_api_key(unified_key)
+    data["api_key"] = unified_key
+    _write_workspace(data)
+    return public_workspace()
+
+
+def provider_config(kind: str) -> dict[str, Any]:
+    if kind not in PROVIDER_KINDS:
+        raise IntegrationError("未知的模型类型")
+    provider = load_workspace()["providers"][kind]
+    if not provider.get("enabled"):
+        raise IntegrationError(f"{PROVIDER_LABELS[kind]} 尚未启用")
+    if not provider.get("api_key"):
+        raise IntegrationError("请先填写 360 智图 API Key")
+    if not is_valid_api_key(str(provider.get("api_key") or "")):
+        raise IntegrationError(invalid_api_key_message())
+    return provider
+
+
+def _post_json(
+    url: str,
+    payload: dict[str, Any],
+    api_key: str,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> dict[str, Any]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    try:
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+        )
+    except UnicodeEncodeError as exc:
+        raise IntegrationError(invalid_api_key_message()) from exc
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(MAX_RESPONSE_BYTES)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read(600).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            pass
+        raise IntegrationError(
+            f"模型服务返回 HTTP {exc.code}：{detail or exc.reason}"
+        ) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise IntegrationError(f"模型服务连接失败：{exc}") from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise IntegrationError("模型服务返回的不是 JSON") from exc
+    if not isinstance(data, dict):
+        raise IntegrationError("模型服务返回结构异常")
+    return data
+
+
+def _chat_url(provider: dict[str, Any]) -> str:
+    base = provider["base_url"].rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    return base + "/chat/completions"
+
+
+def _images_url(provider: dict[str, Any]) -> str:
+    base = provider["base_url"].rstrip("/")
+    if base.endswith("/images/generations"):
+        return base
+    return base + "/images/generations"
+
+
+def _extract_chat_text(data: dict[str, Any]) -> str:
+    choices = data.get("choices") or []
+    if not choices:
+        raise IntegrationError("模型没有返回 choices")
+    message = (choices[0] or {}).get("message") or {}
+    content = message.get("content")
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text") or "") for part in content if isinstance(part, dict)
+        ).strip()
+    return str(content or "").strip()
+
+
+def chat_json(
+    kind: str,
+    messages: list[dict[str, Any]],
+    *,
+    temperature: float = 0.4,
+    timeout: int = DEFAULT_TIMEOUT,
+    model: str | None = None,
+) -> dict[str, Any]:
+    provider = provider_config(kind)
+    actual_model = (model or "").strip() or provider["model"]
+    data = _post_json(
+        _chat_url(provider),
+        {
+            "model": actual_model,
+            "messages": messages,
+            "temperature": temperature,
+        },
+        provider["api_key"],
+        timeout=timeout,
+    )
+    text = _extract_chat_text(data)
+    if not text:
+        raise IntegrationError("模型返回了空内容")
+    return {"text": text, "raw_usage": data.get("usage") or {}, "model": actual_model}
+
+
+def _image_model_chain(primary: str) -> list[str]:
+    chain = [primary] if primary else []
+    for model in IMAGE_FALLBACKS:
+        if model not in chain:
+            chain.append(model)
+    return chain
+
+
+def generate_images(
+    prompt: str,
+    *,
+    count: int = 3,
+    size: str = "1024x1024",
+    job_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """调用 OpenAI 兼容的 images/generations，下载并落到任务 assets 目录。
+
+    用户首选 image 2.6，但 360 网关目前会偶发把该模型转到无权限的 Azure
+    上游（HTTP 400 / 11137 / Forbidden）。这里按链降级到 gpt-image-2.5-flare，
+    返回项带 ``model`` 字段，前端可以如实显示本次实际使用了哪个模型。
+    """
+    provider = provider_config("image")
+    count = max(1, min(int(count), 6))
+    models = _image_model_chain(provider["model"])
+    last_error: IntegrationError | None = None
+    data: dict[str, Any] | None = None
+    used_model = ""
+    for model in models:
+        try:
+            data = _post_json(
+                _images_url(provider),
+                {
+                    "model": model,
+                    "prompt": prompt,
+                    "n": count,
+                    "size": size or provider.get("size") or "1024x1536",
+                    # 360 网关对 gpt-image-2.5-flare 要求显式 quality；缺省会被
+                    # 上游判定为 invalid field: quality（HTTP 400 / 11137）。
+                    "quality": "medium",
+                },
+                provider["api_key"],
+                timeout=DEFAULT_TIMEOUT,
+            )
+            used_model = model
+            break
+        except IntegrationError as exc:
+            last_error = exc
+            LOGGER.warning("图片模型 %s 不可用，尝试下一个：%s", model, exc)
+    if data is None:
+        raise IntegrationError(
+            f"图片模型均不可用（已尝试 {', '.join(models)}）：{last_error}"
+        )
+    items = data.get("data") or []
+    if not isinstance(items, list) or not items:
+        raise IntegrationError("图片服务没有返回图片")
+    asset_dir = (
+        settings.assets_dir / str(job_id) if job_id is not None else settings.data_dir / "generated"
+    )
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[dict[str, Any]] = []
+    for index, item in enumerate(items, 1):
+        raw: bytes | None = None
+        if isinstance(item, dict) and item.get("b64_json"):
+            try:
+                decoded = base64.b64decode(str(item["b64_json"]))
+            except ValueError:
+                decoded = b""
+            # Seedream 把图片元数据（尺寸/格式 JSON）放在 b64_json，
+            # 真正图片在 url；只有解码出图片魔数时才当作图片字节。
+            if _is_image_bytes(decoded):
+                raw = decoded
+        if raw is None and isinstance(item, dict) and item.get("url"):
+            raw = _download(str(item["url"]))
+        if not raw:
+            continue
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise IntegrationError("生成的图片超过 12MB，已拒绝写入")
+        suffix = _guess_suffix(raw)
+        target = _unique_path(asset_dir, f"gen-{index:02d}{suffix}")
+        target.write_bytes(raw)
+        saved.append(
+            {
+                "name": target.name,
+                "path": str(target.resolve()),
+                "size": target.stat().st_size,
+                "model": used_model,
+                "url": (
+                    f"/api/jobs/{job_id}/assets/{target.name}"
+                    if job_id is not None
+                    else ""
+                ),
+            }
+        )
+    if not saved:
+        raise IntegrationError("图片服务返回成功，但没有可保存的图片数据")
+    return saved
+
+
+def _download(url: str) -> bytes:
+    if not re.match(r"^https?://", url):
+        raise IntegrationError("图片地址不是 http(s)")
+    try:
+        with urllib.request.urlopen(url, timeout=DEFAULT_TIMEOUT) as response:
+            raw = response.read(MAX_IMAGE_BYTES + 1)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise IntegrationError(f"下载生成图片失败：{exc}") from exc
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise IntegrationError("生成的图片超过 12MB，已拒绝写入")
+    return raw
+
+
+def _is_image_bytes(raw: bytes) -> bool:
+    return bool(
+        raw.startswith(b"\x89PNG\r\n\x1a\n")
+        or raw.startswith(b"\xff\xd8\xff")
+        or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+        or raw[:6] in (b"GIF87a", b"GIF89a")
+    )
+
+
+def _guess_suffix(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    return ".png"
+
+
+def _unique_path(directory: Path, name: str) -> Path:
+    target = directory / name
+    index = 1
+    stem, suffix = target.stem, target.suffix
+    while target.exists():
+        target = directory / f"{stem}-{index}{suffix}"
+        index += 1
+    return target
+
+
+def image_data_url(path: Path) -> str:
+    mime = mimetypes.guess_type(path.name)[0] or "image/png"
+    raw = path.read_bytes()
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise IntegrationError("图片超过 12MB，无法发送给 VLM")
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def analyze_image(
+    image_source: str,
+    prompt: str,
+    *,
+    job_id: int | None = None,
+) -> dict[str, Any]:
+    """VLM 分析：http(s) 直接传 URL；本地文件名按任务 assets 解析。"""
+    source = (image_source or "").strip()
+    if not source:
+        raise IntegrationError("缺少图片地址")
+    if re.match(r"^https?://", source):
+        image_url = source
+    else:
+        name = Path(source).name
+        base = settings.assets_dir / str(job_id) if job_id is not None else settings.assets_dir
+        path = base / name
+        if not path.is_file():
+            raise IntegrationError("本地图片不存在")
+        image_url = image_data_url(path)
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是小红书视觉与文案分析助手。只描述图片中可见的内容，"
+                "不猜测不可见信息；输出简洁中文要点，最后给 3 条可执行建议。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ],
+        },
+    ]
+    result = chat_json("vlm", messages, temperature=0.2)
+    return {"analysis": result["text"], "source": source}
+
+
+def save_creator_cookie(raw: str) -> dict[str, Any]:
+    cookie = (raw or "").strip()
+    if not cookie:
+        raise IntegrationError("Cookie 不能为空")
+    if len(cookie) > 200_000:
+        raise IntegrationError("Cookie 过长")
+    CREATOR_COOKIE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CREATOR_COOKIE_FILE.write_text(cookie, encoding="utf-8")
+    try:
+        os.chmod(CREATOR_COOKIE_FILE, 0o600)
+    except OSError:
+        pass
+    return creator_status()
+
+
+def creator_cookie() -> str:
+    if not CREATOR_COOKIE_FILE.is_file():
+        return ""
+    try:
+        return CREATOR_COOKIE_FILE.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
+
+def creator_status() -> dict[str, Any]:
+    cookie = creator_cookie()
+    return {
+        "configured": bool(cookie),
+        "source": "creator_cookie",
+        "message": (
+            "创作者 Cookie 已配置"
+            if cookie
+            else "尚未配置创作者平台 Cookie，无法读取创作者数据"
+        ),
+    }
+
+
+def reset_workspace_for_tests() -> None:
+    """测试专用：清空配置；不触碰真实用户数据目录之外的文件。"""
+    for path in (WORKSPACE_FILE, CREATOR_COOKIE_FILE):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
