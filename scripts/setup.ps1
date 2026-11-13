@@ -35,4 +35,4 @@ Write-Host "[信息] 安装完成，正在执行运行前诊断..." -ForegroundC
 & $python.Path "scripts\doctor.py"
 
 Write-Host ""
-Write-Host "安装完成。请按需编辑 .env，然后运行 scripts\start.ps1" -ForegroundColor Green
+Write-Host "安装完成。请按需编辑 .env，然后双击 start.bat 启动" -ForegroundColor Green

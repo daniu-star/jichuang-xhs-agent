@@ -56,7 +56,7 @@
 3. 启动应用：
 
 ```powershell
-.\scripts\start.ps1
+.\start.bat
 ```
 
 浏览器打开 <http://127.0.0.1:8765>。
