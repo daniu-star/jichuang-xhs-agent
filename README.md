@@ -4,6 +4,7 @@
 [Spider_XHS](https://github.com/cv-cat/Spider_XHS) 通过独立适配器连接起来，首版优先跑通：
 
 `六问经营简报 → 真实信号 → 混合检索 → 选题卡 → 标题/钩子/正文草稿 → 视觉素材 → Playwright 自动填写 → 人工确认发布`
+
 > 私有仓库：<https://github.com/daniu-star/jichuang-xhs-agent>（公司内部交付，请勿公开传播）。
 
 

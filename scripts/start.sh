@@ -5,7 +5,7 @@ export PYTHONIOENCODING=utf-8
 
 echo ""
 echo "  ╔══════════════════════════════════════════════╗"
-echo "  ║   即创 JICREATE · 个人小红书运营 Agent       ║"
+echo "  ║   即创 JICREATE · 小红书自主化运营平台       ║"
 echo "  ║   启动中...                                  ║"
 echo "  ╚══════════════════════════════════════════════╝"
 echo ""
