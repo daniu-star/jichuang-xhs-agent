@@ -227,14 +227,14 @@
         </div>
         <section class="visual-learning" id="visual-learning" aria-live="polite">
           <header>
-            <div><span>本批视觉学习</span><h3 id="visual-learning-title">等待采集封面</h3><p id="visual-learning-meta">采集完成后会自动分析本批封面，并把可借鉴的视觉结构带进配图生成。</p></div>
+            <div><span>本批视觉学习</span><h3 id="visual-learning-title">等待采集图片</h3><p id="visual-learning-meta">采集完成后会自动分析本批图片，并把可借鉴的视觉结构带进配图生成。</p></div>
             <div class="visual-learning-actions">
               <b class="status-chip" id="visual-learning-status">尚无数据</b>
               <button class="text-button" id="visual-reanalyze" hidden>重新分析本批</button>
             </div>
           </header>
           <div id="visual-learning-body" class="visual-learning-body">
-            <p class="muted">还没有视觉分析。先到信号采集完成一批带封面的内容。</p>
+            <p class="muted">还没有视觉分析。先到信号采集完成一批带图片的内容。</p>
           </div>
         </section>
         <div id="job-editor" class="factory-shell hidden">
@@ -280,7 +280,7 @@
                 <b class="status-chip" id="image-provider-state">未配置</b>
               </header>
               <div class="image-studio-controls">
-                <label><span>风格</span><select id="image-style"><option value="follow_batch">跟随本批封面</option><option value="干净白底信息图">干净白底信息图</option><option value="实拍质感" selected>实拍质感（推荐）</option><option value="手账拼贴">手账拼贴</option><option value="通勤杂志感">通勤杂志感</option></select></label>
+                <label><span>风格</span><select id="image-style"><option value="follow_batch">跟随本批图片</option><option value="干净白底信息图">干净白底信息图</option><option value="实拍质感" selected>实拍质感（推荐）</option><option value="手账拼贴">手账拼贴</option><option value="通勤杂志感">通勤杂志感</option></select></label>
                 <label><span>数量</span><select id="image-count"><option value="3" selected>3 张</option><option value="5">5 张</option><option value="7">7 张</option><option value="9">9 张</option></select></label>
                 <button class="primary-button" id="generate-images" disabled>生成一组配图</button>
               </div>
@@ -289,10 +289,10 @@
               <div id="image-set-plan" class="image-set-plan" hidden></div>
               <div class="asset-grid factory-image-grid" id="factory-images"></div>
               <div class="image-analysis-bar">
-                <input id="vision-image-url" placeholder="留空 = 分析本批采集封面并给当前文案配图方向；填 URL = 只分析这张图">
-                <button class="secondary-button" id="analyze-image">分析本批封面</button>
+                <input id="vision-image-url" placeholder="留空 = 分析本批采集图片并给当前文案配图方向；填 URL = 只分析这张图">
+                <button class="secondary-button" id="analyze-image">分析本批图片</button>
               </div>
-              <p class="form-hint">留空会读取最新一批采集封面，结合当前标题和正文生成配图简报；不会上传你的图片。</p>
+              <p class="form-hint">留空会读取最新一批采集图片，结合当前标题和正文生成配图简报；不会上传你的图片。</p>
               <div class="vision-result" id="vision-result" hidden></div>
             </section>
 

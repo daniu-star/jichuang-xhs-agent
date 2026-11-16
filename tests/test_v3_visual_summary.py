@@ -280,3 +280,32 @@ def test_parse_visual_json_keeps_realism_score_for_style_filter():
     assert visual_summary._style_mismatch(parsed, {"visual_style": "实拍质感"}) is False
     parsed["realism_score"] = "42"
     assert visual_summary._style_mismatch(parsed, {"visual_style": "实拍质感"}) is True
+
+
+def test_visual_analysis_retries_empty_response(monkeypatch):
+    init_db()
+    run_id = _run("vlm-retry")
+    _save(run_id)
+    monkeypatch.setattr(integrations, "public_workspace", lambda: _workspace(True))
+    seen: dict[str, int] = {}
+
+    def fake_analyze(url, prompt, job_id=None):
+        seen[url] = seen.get(url, 0) + 1
+        if url.endswith("cover-a.jpg") and seen[url] == 1:
+            raise integrations.IntegrationError("模型返回了空内容")
+        return {"analysis": _analysis_text("小个子修图"), "source": url}
+
+    monkeypatch.setattr(integrations, "analyze_image", fake_analyze)
+    result = visual_summary.run_analysis(run_id)
+    assert result["status"] == "completed"
+    assert result["analyzed_count"] == 2
+    assert seen["https://example.com/cover-a.jpg"] == 2
+
+
+def test_common_patterns_ignores_video_call_ui_noise():
+    items = [
+        {"text_overlay": "系统提示文字“正在呼叫黄……”", "medium": "实拍", "realism_score": "80"},
+        {"text_overlay": "无", "medium": "实拍", "realism_score": "80"},
+    ]
+    patterns = visual_summary._common_patterns(items)
+    assert "正在呼叫" not in " ".join(patterns)

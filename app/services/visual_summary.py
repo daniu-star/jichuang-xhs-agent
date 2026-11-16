@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 from typing import Any
@@ -20,6 +21,8 @@ VERSION = 1
 MAX_COVERS = 20
 MAX_NOTE_IMAGES = 6
 MAX_NOTES = 5
+VLM_MAX_ATTEMPTS = 2
+VLM_RETRYABLE = re.compile(r"空内容|连接失败|timed out|超时|不是 JSON|无法解析|HTTP 5\d\d")
 ANALYSIS_FIELDS = (
     ("subject", "主体"),
     ("scene", "场景"),
@@ -207,11 +210,14 @@ def _item(
     }
 
 
+NOISE_VISUAL = re.compile(r"正在呼叫|视频通话|聊天气泡|系统提示|通话界面|微信聊天|手机截图")
+
+
 def _top_values(items: list[dict[str, Any]], field: str, limit: int = 2) -> list[tuple[str, int]]:
     counter = Counter(
         _clean(item.get(field), 60)
         for item in items
-        if _clean(item.get(field), 60)
+        if _clean(item.get(field), 60) and not NOISE_VISUAL.search(_clean(item.get(field), 60))
     )
     return counter.most_common(limit)
 
@@ -489,25 +495,32 @@ def run_analysis(run_id: str) -> dict[str, Any]:
             image_index = int(cover.get("image_index") or 1)
             image_total = int(cover.get("image_total") or 1)
             local_warnings: list[str] = []
-            try:
-                result = integrations.analyze_image(
-                    cover["url"],
-                    _prompt(signal, style, image_index, image_total),
-                )
-                analysis_text = str(result.get("analysis") or "").strip()
-                if not analysis_text:
-                    raise integrations.IntegrationError("模型返回了空内容")
-                visual = _parse_visual_json(analysis_text)
-                if not visual.get("subject") and not visual.get("medium"):
-                    raise integrations.IntegrationError("模型返回内容无法解析")
-                if _style_mismatch(visual, style):
-                    visual["style_mismatch"] = "与账号实拍风格不一致"
-                    local_warnings.append(
-                        f"第 {index} 张图媒介与账号实拍风格不一致，已标记但不参与共性总结。"
+            last_error: Exception | None = None
+            for attempt in range(1, VLM_MAX_ATTEMPTS + 1):
+                try:
+                    result = integrations.analyze_image(
+                        cover["url"],
+                        _prompt(signal, style, image_index, image_total),
                     )
-                return index, _item(signal, cover["url"], visual, image_index, image_total), local_warnings
-            except Exception as exc:  # noqa: BLE001 - 单张失败保留其余结果
-                return index, None, [f"第 {index} 张图分析失败：{_clean(exc, 160)}"]
+                    analysis_text = str(result.get("analysis") or "").strip()
+                    if not analysis_text:
+                        raise integrations.IntegrationError("模型返回了空内容")
+                    visual = _parse_visual_json(analysis_text)
+                    if not visual.get("subject") and not visual.get("medium"):
+                        raise integrations.IntegrationError("模型返回内容无法解析")
+                    if _style_mismatch(visual, style):
+                        visual["style_mismatch"] = "与账号实拍风格不一致"
+                        local_warnings.append(
+                            f"第 {index} 张图媒介与账号实拍风格不一致，已标记但不参与共性总结。"
+                        )
+                    return index, _item(signal, cover["url"], visual, image_index, image_total), local_warnings
+                except Exception as exc:  # noqa: BLE001 - 单张失败保留其余结果
+                    last_error = exc
+                    if attempt < VLM_MAX_ATTEMPTS and VLM_RETRYABLE.search(str(exc)):
+                        time.sleep(1.2 * attempt)
+                        continue
+                    break
+            return index, None, [f"第 {index} 张图分析失败：{_clean(last_error, 160)}"]
 
         # VLM 单张约 30-60 秒；3 路并发在不压垮网关的前提下缩短整批分析时间。
         results: list[tuple[int, dict[str, Any] | None, list[str]]] = []

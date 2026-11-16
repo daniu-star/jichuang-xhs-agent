@@ -289,7 +289,7 @@ $("#signal-collect").addEventListener("click",async()=>{
     })});
     if(status)status.textContent="采集完成";
     currentCollectionRunId=data.run?.id||"";
-    toast(`采集完成：去重后 ${data.items?.length||0} 条，新入库 ${data.saved||0} 条；封面视觉分析已在后台开始`);
+    toast(`采集完成：去重后 ${data.items?.length||0} 条，新入库 ${data.saved||0} 条；图片视觉分析已在后台开始`);
     await loadCollectionRuns(currentCollectionRunId);
     if(data.items?.length){
       const hint=document.createElement("div");
@@ -574,7 +574,8 @@ function visualLearningHint(){
   if(!latestVisualLearning||!["completed","blocked"].includes(latestVisualLearning.status))return "";
   const summary=latestVisualLearning.summary||{};
   if(latestVisualLearning.analysis_mode!=="vlm"||!Number(latestVisualLearning.analyzed_count))return "";
-  return `已接入本批 ${summary.cover_count||latestVisualLearning.analyzed_count} 张封面的视觉总结，生成时会自动参考。`;
+  const learned=Number(latestVisualLearning.analyzed_count||summary.analyzed_count||0);
+  return `已接入本批 ${learned} 张图片的视觉总结，生成时会自动参考。`;
 }
 async function loadVisualLearning(){
   clearTimeout(visualLearningTimer);
@@ -603,9 +604,9 @@ function renderVisualLearning(data){
   }
   if(button)button.hidden=!data?.run_id||["pending","running"].includes(status);
   if(!data?.run_id){
-    if(titleEl)titleEl.textContent="等待采集封面";
-    if(metaEl)metaEl.textContent="采集完成后会自动分析本批封面，并把可借鉴的视觉结构带进配图生成。";
-    if(body)body.innerHTML='<p class="muted">还没有视觉分析。先到信号采集完成一批带封面的内容。</p>';
+    if(titleEl)titleEl.textContent="等待采集图片";
+    if(metaEl)metaEl.textContent="采集完成后会自动分析本批图片，并把可借鉴的视觉结构带进配图生成。";
+    if(body)body.innerHTML='<p class="muted">还没有视觉分析。先到信号采集完成一批带图片的内容。</p>';
     renderProviderState();
     return;
   }
@@ -613,36 +614,36 @@ function renderVisualLearning(data){
   const coverCount=Number(summary.cover_count||0);
   const analyzed=Number(data.analyzed_count||summary.analyzed_count||0);
   if(titleEl)titleEl.textContent=
-    status==="running"||status==="pending"?"正在学习本批封面":
+    status==="running"||status==="pending"?"正在学习本批图片":
     status==="blocked"?"视觉分析被 Key 阻断":
     status==="failed"?"本批视觉分析失败":
-    status==="completed"&&analyzed===0?"本批没有可分析封面":
-    status==="completed"?`已学习 ${analyzed} 张封面`:"本批视觉学习";
-  if(metaEl)metaEl.textContent=`采集批次 ${String(data.run_id||"").slice(0,8)} · 封面 ${coverCount||"—"} 张 · 模式 ${data.analysis_mode==="vlm"?"VLM 逐张分析":"标题规则兜底"}${data.model?` · ${data.model}`:""}${data.updated_at?` · ${collectionTime(data.updated_at)}`:""}`;
+    status==="completed"&&analyzed===0?"本批没有可分析图片":
+    status==="completed"?`已学习 ${analyzed} 张图片`:"本批视觉学习";
+  if(metaEl)metaEl.textContent=`采集批次 ${String(data.run_id||"").slice(0,8)} · 图片 ${coverCount||"—"} 张 · 模式 ${data.analysis_mode==="vlm"?"VLM 逐张分析":"标题规则兜底"}${data.model?` · ${data.model}`:""}${data.updated_at?` · ${collectionTime(data.updated_at)}`:""}`;
   if(status==="pending"||status==="running"){
-    if(body)body.innerHTML=`<div class="visual-progress"><span></span><p>采集已完成，正在后台逐张分析封面并汇总共性；完成后这里会自动刷新。</p></div>`;
+    if(body)body.innerHTML=`<div class="visual-progress"><span></span><p>采集已完成，正在后台逐张分析图片并汇总共性；完成后这里会自动刷新。</p></div>`;
     renderProviderState();
     return;
   }
-  const patterns=(summary.common_patterns||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("")||"<li>暂无足够封面形成共性</li>";
+  const patterns=(summary.common_patterns||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("")||"<li>暂无足够图片形成共性</li>";
   const directions=(summary.recommended_directions||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("")||"<li>暂无明确可借鉴动作</li>";
   const notes=(summary.copy_notes||[]).map(x=>`<span>${escapeHtml(x)}</span>`).join("");
   const warnings=(summary.warnings||[]).map(x=>`<li>${escapeHtml(x)}</li>`).join("");
   const items=(summary.items||[]).slice(0,6).map(item=>{
     const fields=[["subject","主体"],["scene","场景"],["composition","构图"],["colors","配色"],["text_overlay","文字"],["borrowable","可借鉴"]]
       .filter(([key])=>item[key]).map(([key,label])=>`<span><b>${label}</b>${escapeHtml(item[key])}</span>`).join("");
-    return `<article class="visual-item"><h4>${escapeHtml(item.title||"未命名封面")}</h4><div>${fields||`<span>${escapeHtml(item.notes||"暂无逐张结论")}</span>`}</div></article>`;
+    return `<article class="visual-item"><h4>${escapeHtml(item.title||"未命名图片")}</h4><div>${fields||`<span>${escapeHtml(item.notes||"暂无逐张结论")}</span>`}</div></article>`;
   }).join("");
   if(body)body.innerHTML=`
-    ${data.error?`<p class="visual-alert">${escapeHtml(data.error)}</p>`:""}
-    <div class="visual-kpis"><span><b>${analyzed}</b>已分析封面</span><span><b>${coverCount}</b>本批封面</span><span><b>${Number(data.item_count||0)}</b>去重后信号</span></div>
+    ${data.error?`<p class="visual-alert">${data.error.split("；").filter(Boolean).map(escapeHtml).join("<br>")}</p>`:""}
+    <div class="visual-kpis"><span><b>${analyzed}</b>已分析图片</span><span><b>${coverCount}</b>本批图片</span><span><b>${Number(data.item_count||0)}</b>去重后信号</span></div>
     <div class="visual-columns">
-      <div><h4>${data.analysis_mode==="vlm"?"这批封面的共性":"本批内容的线索"}</h4><ul>${patterns}</ul></div>
+      <div><h4>${data.analysis_mode==="vlm"?"这批图片的共性":"本批内容的线索"}</h4><ul>${patterns}</ul></div>
       <div><h4>可以怎么借鉴</h4><ul>${directions}</ul></div>
     </div>
     ${notes?`<div class="visual-notes">${notes}</div>`:""}
     ${warnings?`<details class="visual-warnings"><summary>分析过程中的提醒</summary><ul>${warnings}</ul></details>`:""}
-    ${items&&data.analysis_mode==="vlm"?`<details class="visual-items"><summary>逐张封面分析</summary><div>${items}</div></details>`:""}
+    ${items&&data.analysis_mode==="vlm"?`<details class="visual-items"><summary>逐张图片分析</summary><div>${items}</div></details>`:""}
   `;
   renderProviderState();
 }
@@ -652,7 +653,7 @@ async function reanalyzeVisualLearning(){
   try{
     const data=await api(`/api/collection/runs/${encodeURIComponent(latestVisualLearning.run_id)}/visual-analysis`,{method:"POST"});
     renderVisualLearning(data);
-    toast("已重新开始分析本批封面");
+    toast("已重新开始分析本批图片");
     visualLearningTimer=setTimeout(loadVisualLearning,2000);
   }catch(error){toast(error.message,true);}
   finally{if(button)button.disabled=false;}
@@ -1778,8 +1779,8 @@ function renderVisualDirection(data){
 async function requestVisualDirection(refresh=false){
   if(!currentJob)return toast("请先创建或选择一篇内容",true);
   const button=$("#analyze-image");const old=button?.textContent;
-  if(button){button.disabled=true;button.textContent=refresh?"重新分析…":"读取本批封面…";}
-  const result=$("#vision-result"); if(result){result.hidden=false;result.textContent=refresh?"正在重新读取本批封面并生成配图方向…":"正在对照本批封面和当前文案生成配图方向…";}
+  if(button){button.disabled=true;button.textContent=refresh?"重新分析…":"读取本批图片…";}
+  const result=$("#vision-result"); if(result){result.hidden=false;result.textContent=refresh?"正在重新读取本批图片并生成配图方向…":"正在对照本批图片和当前文案生成配图方向…";}
   try{
     const data=await api(`/api/jobs/${currentJob.id}/visual-direction`,{method:"POST",body:JSON.stringify({refresh:Boolean(refresh)})});
     renderVisualDirection(data);

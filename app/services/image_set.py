@@ -17,7 +17,7 @@ from app.services import image_direction, visual_summary
 from app.services.agent import account_context, get_job
 
 CACHE_STEP = "image_set"
-PLAN_VERSION = 3
+PLAN_VERSION = 4
 MAX_COUNT = 9
 MIN_COUNT = 1
 
@@ -333,6 +333,18 @@ def _image_prompt(
     return base
 
 
+def _overlay_text(role: str, title: str) -> str:
+    if role == "cover":
+        return _clean(title, 20)
+    if role == "compare":
+        return "修前 / 修后"
+    if role == "checklist":
+        return "照着做 3 步"
+    if role == "cta":
+        return "收藏起来，慢慢照着调"
+    return ROLE_TEXTS.get(role, "看这一张")
+
+
 def _make_image(
     role: str,
     index: int,
@@ -346,13 +358,10 @@ def _make_image(
     scene = _role_scene(role, _clean(base.get("scene"), 160))
     composition = _role_composition(role, _clean(base.get("composition"), 160))
     information = _clean(
-        f"让读者看懂「{title}」里{ROLE_TEXTS.get(role, '这一张')}要传达的具体信息",
+        f"让读者看懂「{title}」里{ROLE_LABELS.get(role, '这一张')}要传达的具体信息",
         180,
     )
-    text_hint = _clean(
-        title if role == "cover" else f"{ROLE_TEXTS.get(role, '')}：{_clean(title, 18)}",
-        40,
-    )
+    text_hint = _overlay_text(role, title)
     prompt = _image_prompt(
         title,
         body,

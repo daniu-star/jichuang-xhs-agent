@@ -67,6 +67,7 @@ from app.services import (
     image_direction,
     image_set,
     job_drafts,
+    text_overlay,
     topic_tasks,
 )
 from app.services.agent import (
@@ -973,7 +974,7 @@ def _image_prompt(
             else ""
         )
         style_text = (
-            "跟随本批封面已验证的构图、配色与光线"
+            "跟随本批图片已验证的构图、配色与光线"
             if not style.strip() or style.strip() == "follow_batch"
             else style.strip()
         )
@@ -1110,6 +1111,13 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
                 item["role"] = image.get("role")
                 item["role_label"] = image.get("role_label")
                 item["index"] = image.get("index")
+                item["text"] = image.get("text")
+                if item.get("role") in text_overlay.TEXT_OVERLAY_ROLES and item.get("path"):
+                    item["text_overlay"] = text_overlay.apply(
+                        item["path"], image.get("text") or "", variant=str(item["role"])
+                    )
+                    if item["text_overlay"]:
+                        item["size"] = Path(item["path"]).stat().st_size
                 items.append(item)
         if not items:
             detail = errors[0]["error"] if errors else "图片服务没有返回图片"

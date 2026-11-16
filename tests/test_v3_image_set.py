@@ -190,3 +190,40 @@ def test_generate_route_uses_per_image_prompts(client, monkeypatch):
     assert [item["role"] for item in body["items"]] == [
         item["role"] for item in body["plan"]["images"]
     ]
+
+
+def test_generate_route_applies_overlay_to_cover(client, monkeypatch, tmp_path):
+    from PIL import Image
+
+    job = _make_job()
+    _patch_base(monkeypatch, job)
+    monkeypatch.setattr(main_module, "get_job", lambda _job_id: job)
+    paths: list = []
+
+    def fake_generate(prompt, **kwargs):
+        index = len(paths) + 1
+        path = tmp_path / f"gen-{index}.png"
+        Image.new("RGB", (600, 900), (235, 228, 220)).save(path, format="PNG")
+        paths.append(path)
+        return [
+            {
+                "path": str(path),
+                "name": path.name,
+                "url": f"/assets/{job['id']}/{path.name}",
+                "model": "openai/gpt-image-2.5-sunburst",
+            }
+        ]
+
+    monkeypatch.setattr(main_module.integrations, "generate_images", fake_generate)
+
+    response = client.post(
+        f"/api/jobs/{job['id']}/images/generate",
+        json={"count": 3, "mode": "image_set", "style": "实拍质感"},
+    )
+
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    cover = next(item for item in items if item["role"] == "cover")
+    assert cover["text_overlay"] is True
+    assert cover["text"] in job["selected_title"]
+    assert all(item["role"] != "cover" or item["size"] > 0 for item in items)
