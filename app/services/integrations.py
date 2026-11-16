@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 import mimetypes
@@ -503,12 +504,50 @@ def _unique_path(directory: Path, name: str) -> Path:
     return target
 
 
+def _vlm_image_data_url(raw: bytes, mime: str) -> str:
+    """Downscale to a VLM-friendly JPEG; keep original bytes if Pillow is unavailable."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.mode in {"RGBA", "LA"}:
+                background = Image.new("RGB", image.size, "white")
+                background.paste(image, mask=image.split()[-1])
+                image = background
+            else:
+                image = image.convert("RGB")
+            image.thumbnail((1024, 1024), Image.LANCZOS)
+            buffer = io.BytesIO()
+            image.save(buffer, "JPEG", quality=85, optimize=True)
+        return f"data:image/jpeg;base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
+    except Exception:  # noqa: BLE001 - 预处理失败时回退原图，不阻断分析
+        return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _remote_image_data_url(url: str) -> str:
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 Chrome/124 Safari/537.36"
+            )
+        },
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        raw = response.read(MAX_IMAGE_BYTES + 1)
+        mime = response.headers.get_content_type() or "image/jpeg"
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise IntegrationError("图片超过 12MB，无法发送给 VLM")
+    return _vlm_image_data_url(raw, mime)
+
+
 def image_data_url(path: Path) -> str:
     mime = mimetypes.guess_type(path.name)[0] or "image/png"
     raw = path.read_bytes()
     if len(raw) > MAX_IMAGE_BYTES:
         raise IntegrationError("图片超过 12MB，无法发送给 VLM")
-    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+    return _vlm_image_data_url(raw, mime)
 
 
 def analyze_image(
@@ -517,12 +556,16 @@ def analyze_image(
     *,
     job_id: int | None = None,
 ) -> dict[str, Any]:
-    """VLM 分析：http(s) 直接传 URL；本地文件名按任务 assets 解析。"""
+    """VLM 分析：http(s) 先下载并压缩，失败回退 URL；本地文件名按任务 assets 解析。"""
     source = (image_source or "").strip()
     if not source:
         raise IntegrationError("缺少图片地址")
     if re.match(r"^https?://", source):
-        image_url = source
+        try:
+            image_url = _remote_image_data_url(source)
+        except Exception as exc:  # noqa: BLE001 - 下载失败时仍允许 VLM 直接读取 URL
+            LOGGER.warning("VLM 图片预处理失败，回退原始 URL：%s", exc)
+            image_url = source
     else:
         name = Path(source).name
         base = settings.assets_dir / str(job_id) if job_id is not None else settings.assets_dir

@@ -270,3 +270,13 @@ def test_style_mismatch_filters_anime_for_real_photo_account():
         {"medium": "动漫插画", "realism_score": "20"},
         {"visual_style": "二次元"},
     )
+
+
+def test_parse_visual_json_keeps_realism_score_for_style_filter():
+    parsed = visual_summary._parse_visual_json(
+        '{"subject": "人像", "medium": "实拍", "realism_score": 60}'
+    )
+    assert parsed["realism_score"] == "60"
+    assert visual_summary._style_mismatch(parsed, {"visual_style": "实拍质感"}) is False
+    parsed["realism_score"] = "42"
+    assert visual_summary._style_mismatch(parsed, {"visual_style": "实拍质感"}) is True

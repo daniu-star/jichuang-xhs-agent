@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
 from typing import Any
 
@@ -91,6 +92,7 @@ def _parse_visual_json(text: str) -> dict[str, str]:
         "typography",
         "information_density",
         "sequence_role",
+        "realism_score",
     ):
         value = data.get(key)
         if isinstance(value, list):
@@ -482,26 +484,41 @@ def run_analysis(run_id: str) -> dict[str, Any]:
                 warnings.append(
                     f"已跳过 {skipped} 条单图/视频笔记，只分析有多图的图文笔记。"
                 )
-        for index, cover in enumerate(covers, start=1):
+        def analyze_one(index: int, cover: dict[str, Any]) -> tuple[int, dict[str, Any] | None, list[str]]:
             signal = cover["signal"]
             image_index = int(cover.get("image_index") or 1)
             image_total = int(cover.get("image_total") or 1)
+            local_warnings: list[str] = []
             try:
                 result = integrations.analyze_image(
                     cover["url"],
                     _prompt(signal, style, image_index, image_total),
                 )
-                visual = _parse_visual_json(str(result.get("analysis") or ""))
+                analysis_text = str(result.get("analysis") or "").strip()
+                if not analysis_text:
+                    raise integrations.IntegrationError("模型返回了空内容")
+                visual = _parse_visual_json(analysis_text)
+                if not visual.get("subject") and not visual.get("medium"):
+                    raise integrations.IntegrationError("模型返回内容无法解析")
                 if _style_mismatch(visual, style):
                     visual["style_mismatch"] = "与账号实拍风格不一致"
-                    warnings.append(
-                        f"第 {index} 张图媒介与账号「实拍质感」不一致，已标记但不参与共性总结。"
+                    local_warnings.append(
+                        f"第 {index} 张图媒介与账号实拍风格不一致，已标记但不参与共性总结。"
                     )
-                items.append(
-                    _item(signal, cover["url"], visual, image_index, image_total)
-                )
+                return index, _item(signal, cover["url"], visual, image_index, image_total), local_warnings
             except Exception as exc:  # noqa: BLE001 - 单张失败保留其余结果
-                warnings.append(f"第 {index} 张图分析失败：{_clean(exc, 160)}")
+                return index, None, [f"第 {index} 张图分析失败：{_clean(exc, 160)}"]
+
+        # VLM 单张约 30-60 秒；3 路并发在不压垮网关的前提下缩短整批分析时间。
+        results: list[tuple[int, dict[str, Any] | None, list[str]]] = []
+        with ThreadPoolExecutor(max_workers=min(3, len(covers))) as pool:
+            futures = [pool.submit(analyze_one, index, cover) for index, cover in enumerate(covers, start=1)]
+            for future in as_completed(futures):
+                results.append(future.result())
+        for _, item, local_warnings in sorted(results, key=lambda row: row[0]):
+            warnings.extend(local_warnings)
+            if item is not None:
+                items.append(item)
         if not items:
             summary = _rules_summary(
                 run_id,
