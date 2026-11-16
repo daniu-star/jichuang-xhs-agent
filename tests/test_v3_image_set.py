@@ -158,7 +158,7 @@ def test_build_set_plan_information_is_per_role(monkeypatch):
 def test_generate_route_uses_per_image_prompts(client, monkeypatch):
     job = _make_job()
     _patch_base(monkeypatch, job)
-    monkeypatch.setattr(main_module, "get_job", lambda _job_id: job)
+    monkeypatch.setattr(main_module, "get_job", lambda _job_id, *args, **kwargs: job)
     calls = []
 
     def fake_generate(prompt, **kwargs):
@@ -197,7 +197,7 @@ def test_generate_route_applies_overlay_to_cover(client, monkeypatch, tmp_path):
 
     job = _make_job()
     _patch_base(monkeypatch, job)
-    monkeypatch.setattr(main_module, "get_job", lambda _job_id: job)
+    monkeypatch.setattr(main_module, "get_job", lambda _job_id, *args, **kwargs: job)
     paths: list = []
 
     def fake_generate(prompt, **kwargs):

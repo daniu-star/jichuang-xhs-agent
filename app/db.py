@@ -13,7 +13,7 @@ from typing import Any, Iterator
 from app.config import settings
 
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 # 迁移必须幂等，且只能新增结构或补齐缺失列；不得删除历史数据。
 MIGRATIONS: tuple[tuple[int, str], ...] = (
@@ -41,6 +41,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (22, "v3_publish_workbench"),
     (23, "v3_publish_automation"),
     (24, "v4_asset_sets"),
+    (25, "v4_owner_accounts_tasks"),
 )
 
 
@@ -957,6 +958,106 @@ def _migration_v4_asset_sets(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v4_owner_accounts_tasks(conn: sqlite3.Connection) -> None:
+    """V4 阶段二：运营者账号、持久任务、安全审计。
+
+    ``watch_targets`` 是选题时观察的同行账号，不能拿来当运营者账号；这里
+    另建 owner_accounts，避免把“看别人”和“我是谁”混成一张表。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS owner_accounts (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS account_profiles (
+            account_id TEXT PRIMARY KEY REFERENCES owner_accounts(id) ON DELETE CASCADE,
+            style_json TEXT NOT NULL DEFAULT '{}',
+            profile_json TEXT NOT NULL DEFAULT '{}',
+            profile_dir TEXT NOT NULL DEFAULT '',
+            cookie_ref TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS task_runs (
+            id TEXT PRIMARY KEY,
+            task_type TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            progress INTEGER NOT NULL DEFAULT 0,
+            message TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            result_json TEXT NOT NULL DEFAULT '{}',
+            error TEXT NOT NULL DEFAULT '',
+            account_id TEXT NOT NULL DEFAULT '',
+            job_id INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS security_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            account_id TEXT NOT NULL DEFAULT '',
+            session_id TEXT NOT NULL DEFAULT '',
+            action TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL DEFAULT '',
+            detail_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    _add_column(conn, "content_jobs", "account_id", "TEXT NOT NULL DEFAULT 'default'")
+    _add_column(conn, "topic_cards", "account_id", "TEXT NOT NULL DEFAULT 'default'")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_task_runs_type_status"
+        " ON task_runs (task_type, status, updated_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_task_runs_account"
+        " ON task_runs (account_id, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_security_events_created"
+        " ON security_events (created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_content_jobs_account"
+        " ON content_jobs (account_id, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_topic_cards_account"
+        " ON topic_cards (account_id, created_at)"
+    )
+    now = utc_now()
+    conn.execute(
+        "INSERT OR IGNORE INTO owner_accounts"
+        " (id, display_name, status, is_default, created_at, updated_at)"
+        " VALUES ('default', '主账号', 'active', 1, ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO account_profiles"
+        " (account_id, style_json, profile_json, profile_dir, cookie_ref, updated_at)"
+        " VALUES ('default', '{}', '{}', ?, '', ?)",
+        (str(settings.data_dir / "browser-profiles" / "default"), now),
+    )
+
+
 _MIGRATION_HANDLERS = {
     2: _migration_topic_evidence_mode,
     3: _migration_stage1_data_foundation,
@@ -981,6 +1082,7 @@ _MIGRATION_HANDLERS = {
     22: _migration_v3_publish_workbench,
     23: _migration_v3_publish_automation,
     24: _migration_v4_asset_sets,
+    25: _migration_v4_owner_accounts_tasks,
 }
 
 
@@ -1310,6 +1412,10 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "access_audit",
     "asset_sets",
     "content_assets",
+    "owner_accounts",
+    "account_profiles",
+    "task_runs",
+    "security_events",
 )
 
 

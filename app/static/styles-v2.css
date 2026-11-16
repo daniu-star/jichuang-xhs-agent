@@ -1518,3 +1518,23 @@ body .module-toolbar > div:first-child > span { font-size: 11px; }
 @media (max-width: 720px) { .asset-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .text-button.danger-text { color: var(--danger); }
 .text-button.danger-text:hover { color: var(--danger); }
+
+/* 阶段二：当前运营者账号 */
+.project-switcher .owner-account-select {
+  width: 100%;
+  margin-top: 2px;
+  padding: 5px 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--paper);
+  font: inherit;
+  font-size: 12px;
+}
+.project-switcher .owner-account-select:focus { outline: 1px solid var(--sage); outline-offset: 1px; }
+.project-switcher .owner-account-new {
+  align-self: flex-start;
+  padding: 2px 0;
+  font-size: 11px;
+  color: var(--sage);
+}

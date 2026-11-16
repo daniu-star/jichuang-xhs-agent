@@ -599,6 +599,27 @@ def start_analysis(run_id: str) -> dict[str, Any]:
     return get_summary(run_id)
 
 
+def recover_interrupted() -> int:
+    """把服务重启前遗留的 pending/running 标记为失败，避免永久“分析中”。"""
+    now = utc_now()
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT run_id FROM signal_visual_summaries WHERE status IN ('pending', 'running')"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE signal_visual_summaries SET status = 'failed',"
+                " error = ?, finished_at = ?, updated_at = ? WHERE run_id = ?",
+                (
+                    "服务重启导致分析中断；请重新分析本批内容。",
+                    now,
+                    now,
+                    row["run_id"],
+                ),
+            )
+    return len(rows)
+
+
 def get_summary(run_id: str) -> dict[str, Any]:
     with connect() as conn:
         row = conn.execute(

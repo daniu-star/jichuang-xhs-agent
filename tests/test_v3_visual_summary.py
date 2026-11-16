@@ -202,7 +202,7 @@ def test_image_generation_route_uses_visual_learning(monkeypatch):
     monkeypatch.setattr(
         main_module,
         "get_job",
-        lambda job_id: {
+        lambda job_id, *args, **kwargs: {
             "id": job_id,
             "selected_title": "小个子修图",
             "body": "三个比例细节",

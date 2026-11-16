@@ -91,6 +91,7 @@ def _default_workspace() -> dict[str, Any]:
             "visual_style": "",
             "audience": "",
         },
+        "current_account_id": "default",
         "providers": {kind: _empty_provider(kind) for kind in PROVIDER_KINDS},
     }
 
@@ -104,6 +105,8 @@ def _merge(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
                     result["providers"][kind].update(provider)
         elif key == "account_style" and isinstance(value, dict):
             result["account_style"].update(value)
+        elif key == "current_account_id" and isinstance(value, str):
+            result["current_account_id"] = value.strip()[:48] or "default"
         elif key in result and not isinstance(value, dict):
             result[key] = value
     return result
@@ -188,6 +191,7 @@ def public_workspace() -> dict[str, Any]:
         }
     return {
         "account_style": data["account_style"],
+        "current_account_id": str(data.get("current_account_id") or "default"),
         "providers": providers,
         "api_key_set": bool(unified_key),
         "api_key_valid": key_valid,
@@ -217,6 +221,10 @@ def update_workspace(payload: dict[str, Any]) -> dict[str, Any]:
     for candidate in incoming_keys:
         if not is_valid_api_key(candidate):
             raise IntegrationError(invalid_api_key_message())
+
+    current_account_id = payload.get("current_account_id")
+    if isinstance(current_account_id, str) and current_account_id.strip():
+        data["current_account_id"] = current_account_id.strip()[:48]
 
     style = payload.get("account_style")
     if isinstance(style, dict):

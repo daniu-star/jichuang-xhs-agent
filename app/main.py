@@ -73,6 +73,8 @@ from app.services import (
     image_direction,
     image_set,
     job_drafts,
+    owner_accounts,
+    task_runs,
     text_overlay,
     topic_tasks,
 )
@@ -195,6 +197,13 @@ async def lifespan(_: FastAPI):
     log_path = install_file_logging()
     LOGGER.info("文件日志已启用：%s", log_path)
     init_db()
+    owner_accounts.ensure_default_account()
+    interrupted = task_runs.recover_interrupted()
+    if interrupted.get("recovered"):
+        LOGGER.warning("启动时标记中断任务 %d 条", interrupted["recovered"])
+    visual_recovered = visual_summary.recover_interrupted()
+    if visual_recovered:
+        LOGGER.warning("启动时标记中断视觉分析 %d 条", visual_recovered)
     backfill_missing_signals(limit=200)
     # V2-5-03：上次进程崩溃遗留的 claimed/running 租约在这里降级为 expired，
     # 否则当天的任务会被一条永远不过期的租约卡住。
@@ -765,19 +774,95 @@ def engagement_preview(payload: EngagementPreviewInput):
         raise HTTPException(status_code=500, detail=f"潜质分析失败：{exc}") from exc
 
 
+@app.get("/api/owner-accounts")
+def owner_accounts_get():
+    return {
+        "items": owner_accounts.list_accounts(),
+        "current_account_id": owner_accounts.current_account_id(),
+    }
+
+
+@app.get("/api/owner-accounts/current")
+def owner_account_current_get():
+    return owner_accounts.get_account(owner_accounts.current_account_id())
+
+
+@app.post("/api/owner-accounts")
+def owner_account_create(payload: dict):
+    try:
+        return owner_accounts.create_account(
+            str(payload.get("display_name") or ""),
+            payload.get("style") if isinstance(payload.get("style"), dict) else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/owner-accounts/{account_id}")
+def owner_account_update(account_id: str, payload: dict):
+    try:
+        return owner_accounts.update_account(account_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/owner-accounts/{account_id}/activate")
+def owner_account_activate(account_id: str):
+    try:
+        account = owner_accounts.set_current_account(account_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        from app.services import security_events
+
+        security_events.record(
+            "account_switch",
+            account_id=account["id"],
+            action="activate",
+            outcome="ok",
+            detail={"display_name": account["display_name"]},
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不阻断账号切换
+        pass
+    return account
+
+
+def _assert_task_visible(task: dict):
+    account_id = str(task.get("account_id") or "")
+    if account_id and account_id != owner_accounts.current_account_id():
+        raise HTTPException(status_code=404, detail="任务不存在")
+
+
+@app.get("/api/tasks/{task_id}")
+def task_status_get(task_id: str):
+    task = task_runs.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    _assert_task_visible(task)
+    return task
+
+
 @app.get("/api/topics")
 def topics_get():
-    return list_topics()
+    return list_topics(account_id=owner_accounts.current_account_id())
 
 
 @app.post("/api/topics/generate")
 def topics_generate(payload: TopicGenerateInput):
     if payload.background:
         return topic_tasks.start_generation(
-            payload.focus, payload.limit, payload.target_metric
+            payload.focus,
+            payload.limit,
+            payload.target_metric,
+            account_id=owner_accounts.current_account_id(),
         )
     try:
-        return generate_topics(payload.focus, payload.limit, payload.target_metric)
+        return generate_topics(
+            payload.focus,
+            payload.limit,
+            payload.target_metric,
+            account_id=owner_accounts.current_account_id(),
+        )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -787,26 +872,36 @@ def topics_generate_status(task_id: str):
     task = topic_tasks.get_generation_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="选题生成任务不存在或已过期")
+    _assert_task_visible(task)
     return task
 
 
 @app.get("/api/jobs")
 def jobs_get():
-    return list_jobs()
+    return list_jobs(account_id=owner_accounts.current_account_id())
+
+
+def _owned_job(job_id: int):
+    """按当前运营者账号取任务；跨账号一律按不存在处理。"""
+    try:
+        return get_job(job_id, owner_accounts.current_account_id())
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="内容任务不存在") from exc
 
 
 @app.get("/api/jobs/{job_id}")
 def jobs_detail(job_id: int):
-    try:
-        return get_job(job_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _owned_job(job_id)
 
 
 @app.post("/api/jobs")
 def jobs_create(payload: JobCreateInput):
     try:
-        return create_job(payload.topic_card_id, background=payload.background)
+        return create_job(
+            payload.topic_card_id,
+            background=payload.background,
+            account_id=owner_accounts.current_account_id(),
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -814,7 +909,7 @@ def jobs_create(payload: JobCreateInput):
 @app.get("/api/jobs/{job_id}/draft-status")
 def job_draft_status(job_id: int):
     try:
-        get_job(job_id)
+        get_job(job_id, owner_accounts.current_account_id())
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return job_drafts.get_job_draft_status(job_id)
@@ -822,6 +917,7 @@ def job_draft_status(job_id: int):
 
 @app.patch("/api/jobs/{job_id}")
 def jobs_update(job_id: int, payload: JobUpdateInput):
+    _owned_job(job_id)
     try:
         return update_job(job_id, payload.model_dump())
     except ValueError as exc:
@@ -840,6 +936,7 @@ def web_model_runs():
 
 @app.post("/api/web-models/generate")
 def web_model_generate(payload: WebModelGenerateInput):
+    _owned_job(payload.content_job_id)
     try:
         return create_web_model_run(payload.content_job_id, payload.provider)
     except ValueError as exc:
@@ -858,6 +955,7 @@ def web_model_run_get(run_id: str):
 
 @app.get("/api/jobs/{job_id}/assets")
 def job_assets(job_id: int, set_id: str = Query(default="")):
+    _owned_job(job_id)
     try:
         return asset_sets.list_assets(job_id, set_id=set_id or None)
     except ValueError as exc:
@@ -866,6 +964,7 @@ def job_assets(job_id: int, set_id: str = Query(default="")):
 
 @app.get("/api/jobs/{job_id}/asset-summary")
 def job_asset_summary(job_id: int):
+    _owned_job(job_id)
     try:
         return {
             "summary": asset_sets.summary(job_id),
@@ -877,6 +976,7 @@ def job_asset_summary(job_id: int):
 
 @app.patch("/api/jobs/{job_id}/assets/selection")
 def job_assets_selection(job_id: int, payload: AssetSelectionInput):
+    _owned_job(job_id)
     try:
         items = asset_sets.update_selection(
             job_id, payload.asset_ids, cover_asset_id=payload.cover_asset_id
@@ -888,6 +988,7 @@ def job_assets_selection(job_id: int, payload: AssetSelectionInput):
 
 @app.patch("/api/jobs/{job_id}/assets/order")
 def job_assets_order(job_id: int, payload: AssetOrderInput):
+    _owned_job(job_id)
     try:
         items = asset_sets.reorder(job_id, payload.asset_ids)
         return {"items": items, "summary": asset_sets.summary(job_id)}
@@ -897,6 +998,7 @@ def job_assets_order(job_id: int, payload: AssetOrderInput):
 
 @app.delete("/api/jobs/{job_id}/assets/{asset_id}")
 def job_asset_delete(job_id: int, asset_id: int):
+    _owned_job(job_id)
     try:
         return {"items": asset_sets.delete_asset(job_id, asset_id), "summary": asset_sets.summary(job_id)}
     except ValueError as exc:
@@ -905,6 +1007,7 @@ def job_asset_delete(job_id: int, asset_id: int):
 
 @app.post("/api/jobs/{job_id}/assets/cleanup")
 def job_assets_cleanup(job_id: int):
+    _owned_job(job_id)
     try:
         return asset_sets.cleanup_unselected(job_id)
     except ValueError as exc:
@@ -913,6 +1016,7 @@ def job_assets_cleanup(job_id: int):
 
 @app.post("/api/jobs/{job_id}/assets/apply-ai-labels")
 def job_assets_apply_labels(job_id: int, payload: AssetLabelInput | None = None):
+    _owned_job(job_id)
     try:
         return asset_sets.apply_ai_labels(job_id, payload.asset_ids if payload else None)
     except ValueError as exc:
@@ -923,7 +1027,7 @@ def job_assets_apply_labels(job_id: int, payload: AssetLabelInput | None = None)
 def job_publish_package(job_id: int, set_id: str = Query(default="")):
     """导出人工发布包：只打包选中图片，按封面/顺序命名，并带 AI 声明。"""
     try:
-        job = get_job(job_id)
+        job = _owned_job(job_id)
         assets = asset_sets.package_assets(job_id, set_id=set_id or None)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="内容任务不存在") from exc
@@ -998,7 +1102,7 @@ async def job_assets_upload(
     job_id: int, files: list[UploadFile] = File(...)
 ):
     try:
-        get_job(job_id)
+        _owned_job(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="内容任务不存在") from exc
     if not files or len(files) > 18:
@@ -1026,6 +1130,7 @@ async def job_assets_upload(
 
 @app.get("/api/jobs/{job_id}/assets/{filename}")
 def job_asset_file(job_id: int, filename: str):
+    _owned_job(job_id)
     safe_name = Path(filename).name
     path = settings.assets_dir / str(job_id) / safe_name
     if not path.exists() or not path.is_file():
@@ -1165,10 +1270,7 @@ def _image_set_prompt(
 
 @app.post("/api/jobs/{job_id}/images/generate")
 def job_images_generate(job_id: int, payload: ImageGenerateInput):
-    try:
-        job = get_job(job_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail="内容任务不存在") from exc
+    job = _owned_job(job_id)
     if payload.mode == "image_set" and payload.count >= 2:
         try:
             built = image_set.build_set(job_id, payload.count, style=payload.style or "")
@@ -1271,6 +1373,7 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
 
 @app.post("/api/jobs/{job_id}/visual-direction")
 def job_visual_direction(job_id: int, payload: VisualDirectionInput):
+    _owned_job(job_id)
     try:
         return image_direction.get_direction(
             job_id, refresh=payload.refresh, allow_llm=True
@@ -1475,6 +1578,7 @@ def publish_workbench():
 @app.post("/api/jobs/{job_id}/copy/polish")
 def job_copy_polish(job_id: int, payload: CopyPolishInput):
     """豆包二次校对：只返回建议，用户确认后才通过 PATCH 写回。"""
+    _owned_job(job_id)
     try:
         return publish_center.polish_copy(
             job_id,

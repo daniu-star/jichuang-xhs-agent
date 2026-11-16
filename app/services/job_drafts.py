@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from app.db import connect, json_dump, utc_now
+from app.services import task_runs
 
 LOGGER = logging.getLogger(__name__)
 
@@ -54,9 +55,12 @@ def _update(job_id: int, **changes: Any) -> None:
         task = _TASKS.get(job_id)
         if task is not None:
             task.update(changes)
+    task_runs.update(f"draft-{job_id}", **changes)
 
 
-def start_job_draft(job_id: int, expected_updated_at: str = "") -> dict[str, Any]:
+def start_job_draft(
+    job_id: int, expected_updated_at: str = "", account_id: str = ""
+) -> dict[str, Any]:
     with _LOCK:
         existing = _TASKS.get(job_id)
         if existing and existing.get("status") in {"queued", "running"}:
@@ -67,11 +71,21 @@ def start_job_draft(job_id: int, expected_updated_at: str = "") -> dict[str, Any
             "status": "queued",
             "progress": 0,
             "message": "模板初稿已就绪，正在排队补全豆包初稿",
+            "account_id": account_id,
             "_created_ts": _now(),
         }
+    task_runs.create(
+        f"draft-{job_id}",
+        "job_draft",
+        payload={"job_id": job_id, "expected_updated_at": expected_updated_at},
+        account_id=account_id,
+        job_id=job_id,
+        status="queued",
+        message="模板初稿已就绪，正在排队补全豆包初稿",
+    )
     thread = threading.Thread(
         target=_run_draft,
-        args=(job_id, expected_updated_at),
+        args=(job_id, expected_updated_at, account_id),
         name=f"job-draft-{job_id}",
         daemon=True,
     )
@@ -79,10 +93,13 @@ def start_job_draft(job_id: int, expected_updated_at: str = "") -> dict[str, Any
     return get_job_draft_status(job_id)
 
 
-def _run_draft(job_id: int, expected_updated_at: str) -> None:
+def _run_draft(job_id: int, expected_updated_at: str, account_id: str = "") -> None:
     from app.services import agent
 
     _update(job_id, status="running", progress=8, message="豆包正在读选题和账号语境")
+    task_runs.update(
+        f"draft-{job_id}", status="running", progress=8, message="豆包正在读选题和账号语境"
+    )
     try:
         job = agent.get_job(job_id)
         if expected_updated_at and job.get("updated_at") != expected_updated_at:
@@ -95,8 +112,15 @@ def _run_draft(job_id: int, expected_updated_at: str) -> None:
             return
         packet = job.get("generation_packet") or {}
         topic = packet.get("topic") or {"title": job.get("topic_title") or ""}
-        context = agent.account_context(agent.get_profile())
+        draft_account_id = account_id or str(job.get("account_id") or "")
+        context = agent.account_context(
+            agent.get_profile() if draft_account_id == "default" else None,
+            draft_account_id,
+        )
         _update(job_id, status="running", progress=18, message="豆包正在写标题、正文和标签")
+        task_runs.update(
+            f"draft-{job_id}", status="running", progress=18, message="豆包正在写标题、正文和标签"
+        )
         draft = agent._build_llm_draft(topic, context)
         if not draft:
             _update(
@@ -176,6 +200,11 @@ def _run_draft(job_id: int, expected_updated_at: str) -> None:
             progress=100,
             message="豆包初稿已完成，正文和排版已更新",
         )
+        task_runs.finish(
+            f"draft-{job_id}",
+            status="completed",
+            message="豆包初稿已完成，正文和排版已更新",
+        )
     except Exception as exc:  # noqa: BLE001 - 后台失败不能影响已经建好的任务
         LOGGER.warning("豆包初稿后台生成失败（job %s）：%s", job_id, exc)
         _update(
@@ -184,17 +213,33 @@ def _run_draft(job_id: int, expected_updated_at: str) -> None:
             progress=100,
             message=f"豆包初稿失败：{exc}；模板初稿仍可编辑",
         )
+        task_runs.finish(
+            f"draft-{job_id}",
+            status="failed",
+            error=str(exc),
+            message=f"豆包初稿失败：{exc}；模板初稿仍可编辑",
+        )
 
 
 def get_job_draft_status(job_id: int) -> dict[str, Any]:
     with _LOCK:
         task = _TASKS.get(job_id)
-        if task is None:
-            return {
-                "job_id": job_id,
-                "status": "idle",
-                "progress": 0,
-                "message": "",
-                "elapsed_seconds": 0,
-            }
-        return _public(task)
+        if task is not None:
+            return _public(task)
+    stored = task_runs.get(f"draft-{job_id}")
+    if stored is None:
+        return {
+            "job_id": job_id,
+            "status": "idle",
+            "progress": 0,
+            "message": "",
+            "elapsed_seconds": 0,
+        }
+    return {
+        "job_id": job_id,
+        "status": stored.get("status") or "failed",
+        "progress": stored.get("progress") or 0,
+        "message": stored.get("message") or "服务重启中断，可重试",
+        "error": stored.get("error") or "",
+        "elapsed_seconds": 0,
+    }

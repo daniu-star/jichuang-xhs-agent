@@ -197,7 +197,7 @@ def test_generate_route_uses_cached_image_direction(client, monkeypatch):
     }
     captured = {}
 
-    monkeypatch.setattr(main_module, "get_job", lambda job_id: {
+    monkeypatch.setattr(main_module, "get_job", lambda job_id, *args, **kwargs: {
         "id": job_id,
         "selected_title": job["selected_title"],
         "body": job["body"],

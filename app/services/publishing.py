@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 from app.config import settings
 from app.db import connect, json_dump, json_load, row_dict, utc_now
-from app.services import behavior, content_gate, publish_accounts, run_context
+from app.services import behavior, content_gate, publish_accounts, run_context, security_events
 from app.services.agent import get_job
 from app.services.metrics import COUNT_FIELDS, field_status, normalize_timestamp, parse_timestamp
 from app.services.publisher import (
@@ -381,6 +381,13 @@ def prepare(
     if mode not in ("dry_run", "live"):
         raise PublishError("未知的发布模式")
     if mode == "live" and not settings.allow_auto_publish:
+        security_events.record(
+            "publish_rejected",
+            account_id=account_id,
+            action="prepare",
+            outcome="blocked",
+            detail={"reason": "auto_publish_disabled", "mode": mode, "job_id": content_job_id},
+        )
         raise PublishError(
             "安全模式已关闭自动发布：请下载人工发布包，在手机/网页端由本人完成发布"
         )
@@ -544,6 +551,14 @@ def prepare(
     session["frequency_enforced"] = frequency_enforced
     session["sandbox"] = settings.sandbox_publish
     session["gray_mode"] = settings.gray_mode
+    security_events.record(
+        "publish_session_started",
+        account_id=account_id,
+        session_id=session["id"],
+        action="prepare",
+        outcome="ok",
+        detail={"job_id": content_job_id, "mode": mode, "publish_form": publish_form},
+    )
     return session
 
 
@@ -553,6 +568,14 @@ def confirm(
     session = get_publish_session(session_id)
     correlation_id = str(run_context.current().correlation_id or "")
     if not settings.allow_auto_publish:
+        security_events.record(
+            "publish_rejected",
+            account_id=str(session.get("account_id") or ""),
+            session_id=session_id,
+            action="confirm",
+            outcome="blocked",
+            detail={"reason": "auto_publish_disabled"},
+        )
         raise PublishError(
             "安全模式已关闭自动发布：请下载人工发布包，在手机/网页端由本人完成发布"
         )
@@ -619,7 +642,16 @@ def confirm(
         correlation_id,
         extra={"run_id": str(session_id), "correlation_id": correlation_id},
     )
-    return confirm_publish(session_id)
+    confirmed = confirm_publish(session_id)
+    security_events.record(
+        "publish_confirmed",
+        account_id=str(session.get("account_id") or ""),
+        session_id=session_id,
+        action="confirm",
+        outcome="ok",
+        detail={"creator_confirmed": bool(creator_confirmed)},
+    )
+    return confirmed
 
 
 def confirm_browser_account(session_id: str, creator_name: str) -> dict[str, Any]:

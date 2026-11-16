@@ -1453,18 +1453,37 @@ function updateStyleContext(style={}){
     ? `当前生成依据：${parts.join(" · ")}。账号属性优先，经营简报只补充 90 天目标和内容边界。`
     : "选题卡与正文会以这里的账号属性为主；经营简报只补充 90 天目标和内容边界。";
 }
+function applyAccountStyle(style={}){
+  const set=(id,value)=>{const el=$("#"+id);if(el)el.value=value||"";};
+  set("style-domain",style.domain); set("style-industry",style.industry);
+  set("style-audience",style.audience);
+  const tone=$("#style-tone"); if(tone)tone.value=style.tone||"朋友式分享";
+  const visual=$("#style-visual"); if(visual)visual.value=style.visual_style||"实拍质感";
+  if(style.visual_style&&$("#image-style")&&!$("#image-style").value)$("#image-style").value=style.visual_style;
+  const status=$("#style-status"); if(status)status.textContent=(style.domain||style.industry)?"已保存":"未保存";
+  updateStyleContext(style);
+}
+function currentAccountStyle(){
+  const accountId=ownerAccountsState.current||"default";
+  const item=(ownerAccountsState.items||[]).find(entry=>entry.id===accountId);
+  const style={...(item?.style||{})};
+  if(accountId==="default"){
+    const workspace=workspaceConfig?.account_style||{};
+    for(const key of ["industry","domain","tone","visual_style","audience"]){
+      if(!style[key])style[key]=workspace[key]||"";
+    }
+  }
+  return style;
+}
+function applyCurrentAccountStyle(){
+  if(!ownerAccountsState.current)return;
+  applyAccountStyle(currentAccountStyle());
+}
 async function loadWorkspaceConfig(){
   try{
     workspaceConfig=await api("/api/workspace");
-    const style=workspaceConfig.account_style||{};
-    const set=(id,value)=>{const el=$("#"+id);if(el)el.value=value||"";};
-    set("style-domain",style.domain); set("style-industry",style.industry);
-    set("style-audience",style.audience);
-    if(style.tone){const el=$("#style-tone");if(el)el.value=style.tone;}
-    if(style.visual_style){const el=$("#style-visual");if(el)el.value=style.visual_style;}
-    if(style.visual_style&&$("#image-style")&&!$("#image-style").value)$("#image-style").value=style.visual_style;
-    const status=$("#style-status"); if(status)status.textContent=(style.domain||style.industry)?"已保存":"未保存";
-    updateStyleContext(style);
+    applyAccountStyle(workspaceConfig.account_style||{});
+    if(ownerAccountsState.current)applyCurrentAccountStyle();
     renderProviderState();
     return workspaceConfig;
   }catch(error){toast(error.message,true);return null;}
@@ -1490,6 +1509,7 @@ function renderProviderState(){
   const button=$("#generate-images"); if(button)button.disabled=!image;
 }
 async function saveAccountStyle(){
+  const accountId=ownerAccountsState.current||"default";
   const payload={account_style:{
     domain:$("#style-domain")?.value.trim()||"",
     industry:$("#style-industry")?.value.trim()||"",
@@ -1500,8 +1520,13 @@ async function saveAccountStyle(){
   const button=$("#save-style"), status=$("#style-status");
   if(button)button.disabled=true;
   try{
-    workspaceConfig=await api("/api/workspace",{method:"PUT",body:JSON.stringify(payload)});
-    updateStyleContext(workspaceConfig.account_style||{});
+    await api(`/api/owner-accounts/${encodeURIComponent(accountId)}`,{method:"PATCH",body:JSON.stringify({style:payload.account_style})});
+    if(accountId==="default"){
+      workspaceConfig=await api("/api/workspace",{method:"PUT",body:JSON.stringify(payload)});
+    }
+    const item=(ownerAccountsState.items||[]).find(entry=>entry.id===accountId);
+    if(item)item.style=payload.account_style;
+    applyAccountStyle(payload.account_style);
     if(status)status.textContent="已保存";
     const canGenerate=!!(payload.account_style.domain||payload.account_style.industry||payload.account_style.audience);
     if(canGenerate){
@@ -2003,7 +2028,40 @@ function initConfirmModal(){
   if(openBtn)openBtn.addEventListener("click",()=>{setTimeout(()=>{const box=$("#confirm-check");if(box)box.focus();},0);});
 }
 
-loadHealth().then(()=>{initPalette();initPublishNav();initCookiePanel();initTopicsBatch();initWorkspace();initConfirmModal();if($("#view-signals")?.classList.contains("is-active"))showView("signals");});
+let ownerAccountsState = {items:[], current:""};
+async function loadOwnerAccounts(){
+  const select = $("#owner-account-select"); if(!select) return;
+  const data = await api("/api/owner-accounts");
+  ownerAccountsState = {items:data.items || [], current:data.current_account_id || ""};
+  select.innerHTML = ownerAccountsState.items.map(item=>`<option value="${escapeAttr(item.id)}">${escapeHtml(item.display_name || item.id)}</option>`).join("");
+  select.value = ownerAccountsState.current;
+  applyCurrentAccountStyle();
+}
+async function switchOwnerAccount(accountId){
+  if(!accountId) return;
+  await api(`/api/owner-accounts/${encodeURIComponent(accountId)}/activate`, {method:"POST"});
+  await loadOwnerAccounts();
+  await loadTopics();
+  await loadPlanner();
+  await loadJobs();
+  if($("#publish-jobs")) await loadPublishCenter();
+  toast(`已切换到 ${$("#owner-account-select").selectedOptions[0]?.textContent || "当前账号"}`);
+}
+async function createOwnerAccount(){
+  const input = window.prompt("新账号名称（例如：主账号 / 副账号）");
+  const displayName = (input || "").trim(); if(!displayName) return;
+  const created = await api("/api/owner-accounts", {method:"POST", body:JSON.stringify({display_name:displayName})});
+  await loadOwnerAccounts();
+  await switchOwnerAccount(created.id);
+}
+function initOwnerAccounts(){
+  const select = $("#owner-account-select");
+  if(select) select.addEventListener("change", ()=>switchOwnerAccount(select.value).catch(e=>toast(e.message,true)));
+  const button = $("#owner-account-new");
+  if(button) button.addEventListener("click", ()=>createOwnerAccount().catch(e=>toast(e.message,true)));
+  loadOwnerAccounts().catch(e=>toast(e.message,true));
+}
+loadHealth().then(()=>{initPalette();initPublishNav();initCookiePanel();initTopicsBatch();initWorkspace();initConfirmModal();initOwnerAccounts();if($("#view-signals")?.classList.contains("is-active"))showView("signals");});
 loadProfile();
 
 // ---- Cookie管理 ----

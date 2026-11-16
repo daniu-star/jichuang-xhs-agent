@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.services import accounts, agent, collection, integrations
+from app.services import accounts, agent, collection, integrations, owner_accounts
 
 
 @pytest.fixture()
@@ -55,6 +55,7 @@ def test_empty_account_style_does_not_inherit_old_profile_theme(
         json.dumps({"api_key": "sk-360-valid-12345678", "account_style": {}}),
         encoding="utf-8",
     )
+    account = owner_accounts.create_account("空风格账号", {})
     context = agent.account_context(
         {
             "long_term_theme": "AI Agent 产品与个人效率",
@@ -62,7 +63,8 @@ def test_empty_account_style_does_not_inherit_old_profile_theme(
             "brand_voice": "专业克制",
             "ninety_day_goal": "建立稳定栏目",
             "content_boundaries": "不编造",
-        }
+        },
+        account["id"],
     )
     assert context["theme"] == "你的核心主题"
     assert context["audience"] == "正在解决具体问题的人"
@@ -84,7 +86,7 @@ def test_generate_topics_uses_account_context(styled_workspace, monkeypatch):
         ]
     )
 
-    def fake_llm(context, signals, focus, limit):
+    def fake_llm(context, signals, focus, limit, account_id):
         assert context["audience"] == "不会修图的小个子女生"
         assert any("小个子" in (item.get("title") or "") for item in signals)
         return [
@@ -164,7 +166,7 @@ def test_generate_topics_uses_latest_collection_batch(
     )
     captured = {}
 
-    def fake_llm(context, signals, focus, limit):
+    def fake_llm(context, signals, focus, limit, account_id):
         captured["titles"] = [item.get("title") for item in signals]
         return [
             {

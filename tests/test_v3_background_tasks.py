@@ -26,7 +26,7 @@ def _wait_task(client: TestClient, task_id: str, timeout: float = 5.0) -> dict:
 def test_topic_generation_returns_task_before_llm_finishes(monkeypatch):
     from app.services import agent
 
-    def fake_generate(focus, limit, target_metric, *, created_by="", progress=None):
+    def fake_generate(focus, limit, target_metric, *, created_by="", progress=None, account_id=""):
         if progress:
             progress(40, "豆包正在生成选题")
         time.sleep(0.2)
