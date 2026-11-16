@@ -615,6 +615,7 @@ function renderVisualLearning(data){
   if(titleEl)titleEl.textContent=
     status==="running"||status==="pending"?"正在学习本批封面":
     status==="blocked"?"视觉分析被 Key 阻断":
+    status==="failed"?"本批视觉分析失败":
     status==="completed"&&analyzed===0?"本批没有可分析封面":
     status==="completed"?`已学习 ${analyzed} 张封面`:"本批视觉学习";
   if(metaEl)metaEl.textContent=`采集批次 ${String(data.run_id||"").slice(0,8)} · 封面 ${coverCount||"—"} 张 · 模式 ${data.analysis_mode==="vlm"?"VLM 逐张分析":"标题规则兜底"}${data.model?` · ${data.model}`:""}${data.updated_at?` · ${collectionTime(data.updated_at)}`:""}`;
@@ -819,6 +820,8 @@ function renderPublishReadiness(){
   if(!wb)return;
   const job=publishJobById(publishSelectedJobId);
   const channel=wb.channel||{};
+  const safety=wb.safety||{};
+  const autoPublish=safety.auto_publish!==false;
   const account=wb.account||{};
   const quota=wb.quota||{};
   const slot=quota.slot||{};
@@ -850,18 +853,28 @@ function renderPublishReadiness(){
       blockerEl.insertAdjacentHTML("beforeend",'<button type="button" class="secondary-button" data-go-factory>回内容工厂配图</button>');
     }
   }
+  const safetyEl=$("#publish-safety");
+  if(safetyEl){
+    safetyEl.classList.toggle("hidden",autoPublish);
+    safetyEl.innerHTML=autoPublish?"":`<strong>安全模式</strong><p>${escapeHtml(safety.message||"自动发布已关闭，请下载人工发布包后由本人完成发布。")}</p>`;
+  }
   const modeSelect=$("#publish-run-mode");
-  const liveBlocked=!channel.ready;
+  const liveBlocked=!channel.ready||!autoPublish;
   if(modeSelect){
     const liveOption=modeSelect.querySelector('option[value="live"]');
     if(liveOption)liveOption.disabled=liveBlocked;
     if(liveBlocked&&modeSelect.value==="live")modeSelect.value="dry_run";
   }
+  const packageButton=$("#download-publish-package");
+  if(packageButton){
+    packageButton.classList.toggle("hidden",!job||!Number(job.image_count||0));
+    packageButton.disabled=!job||!Number(job.image_count||0);
+  }
   const active=currentPublishSession&&!currentPublishSession.terminal;
   const prepare=$("#prepare-publish");
   if(prepare){
     prepare.disabled=!job||!job.selectable||!job.image_count||!!active;
-    prepare.innerHTML=active?"浏览器会话进行中 <b>→</b>":"打开浏览器并读取账号 <b>→</b>";
+    prepare.innerHTML=active?"浏览器会话进行中 <b>→</b>":(autoPublish?"打开浏览器并读取账号 <b>→</b>":"打开浏览器预览（不会发布）<b>→</b>");
   }
   if(!currentPublishSession||currentPublishSession.terminal)updatePublishFormHint();
   const summary=$("#publish-job-summary");
@@ -900,7 +913,8 @@ async function loadPublishCenter(){
     publishWorkbench=await api("/api/publish/workbench");
     populateSavedAccounts(publishWorkbench?.saved_accounts);
     const modeSelect=$("#publish-run-mode");
-    if(modeSelect&&!publishRunModeTouched)modeSelect.value=publishWorkbench?.channel?.ready?"live":"dry_run";
+    const autoPublish=publishWorkbench?.safety?.auto_publish!==false;
+    if(modeSelect&&!publishRunModeTouched)modeSelect.value=autoPublish&&publishWorkbench?.channel?.ready?"live":"dry_run";
     renderPublishChrome();
     renderPublishJobs();
     const active=publishWorkbench.active_session;
@@ -1137,6 +1151,9 @@ async function startPublishSession({fromPhone=false}={}){
   if(fromPhone&&mode!=="live"){
     return toast("当前是演练模式，不会发布；要发布请先回第二步切到正式发布",true);
   }
+  if(mode==="live"&&publishWorkbench?.safety?.auto_publish===false){
+    return toast("安全模式已关闭自动发布，请下载人工发布包，在手机或网页端由本人完成发布",true);
+  }
   if(mode==="live"&&!publishWorkbench?.channel?.ready){
     return toast("发布通道还没就绪，先处理第二步提示的阻塞",true);
   }
@@ -1173,6 +1190,11 @@ async function startPublishSession({fromPhone=false}={}){
   }finally{publishStarting=false;}
 }
 $("#prepare-publish")?.addEventListener("click",()=>startPublishSession({fromPhone:false}));
+$("#download-publish-package")?.addEventListener("click",()=>{
+  if(!currentJob)return toast("请先选择一篇内容",true);
+  if(!Number(currentJob.image_count||0))return toast("这篇内容还没有图片，无法生成发布包",true);
+  window.location.href=`/api/jobs/${encodeURIComponent(currentJob.id)}/publish-package`;
+});
 function statusLabel(status){return({starting:"正在启动",opening_creator:"正在打开发布页",filling:"正在填写",waiting_login:"等待登录新账号",ready_for_confirmation:"等待人工确认",publishing:"正在发布",published:"发布成功",needs_login:"需要重新登录",failed:"发布准备失败",result_unknown:"发布结果待核对",cancelled:"会话已取消"})[status]||status;}
 function publishSessionPayload(data){return data?.session||data;}
 function populateSavedAccounts(items){
@@ -1245,7 +1267,7 @@ function renderSession(s){
     if(finalState)finalState.textContent="待启动";
     if(light)light.className="gate-light";
     clearShot();hideAccount();closeAccountModal();
-    const directReady=!!currentJob&&($("#publish-run-mode")?.value||"dry_run")==="live"&&!!publishWorkbench?.channel?.ready&&Number(currentJob.image_count||0)>0;
+    const directReady=!!currentJob&&publishWorkbench?.safety?.auto_publish!==false&&($("#publish-run-mode")?.value||"dry_run")==="live"&&!!publishWorkbench?.channel?.ready&&Number(currentJob.image_count||0)>0;
     if(phoneButton){phoneButton.hidden=!directReady;phoneButton.disabled=!directReady;phoneButton.textContent="直接发布到小红书 →";}
     if(phoneHint){
       if(directReady)phoneHint.textContent="点击后自动启动浏览器读取账号；账号确认后仍会进入最终发布确认。";
@@ -1694,18 +1716,29 @@ $("#factory-images")?.addEventListener("click",event=>{
   const label=button.querySelector("span"); if(label)label.textContent="当前封面";
   renderPreview();renderPublishPreview();
 });
+function renderImageSetPlan(plan){
+  const box=$("#image-set-plan"); if(!box)return;
+  const images=Array.isArray(plan?.images)?plan.images:[];
+  if(!images.length){box.hidden=true;box.innerHTML="";return;}
+  box.hidden=false;
+  box.innerHTML=`<div class="image-set-plan-head"><b>这一组的分镜</b><span>${images.length} 张 · 同一套人物/光线/配色</span></div>`+
+    images.map(item=>`<div class="image-set-plan-item"><i>${escapeHtml(String(item.index||""))}</i><div><b>${escapeHtml(item.role_label||item.role||"配图")}</b><p>${escapeHtml(item.subject||"")}</p><span>${escapeHtml(item.text||"")}</span></div></div>`).join("");
+}
+
 async function generateImages(){
   if(!currentJob)return toast("请先创建内容任务",true);
   const button=$("#generate-images"); if(button)button.disabled=true;
   const old=button?.textContent; if(button)button.textContent="生成中…";
   try{
     const data=await api(`/api/jobs/${currentJob.id}/images/generate`,{method:"POST",body:JSON.stringify({
-      count:Number($("#image-count")?.value||3),style:$("#image-style")?.value||"",
+      count:Number($("#image-count")?.value||3),style:$("#image-style")?.value||"",mode:"image_set",
     })});
+    if(data.plan)renderImageSetPlan(data.plan);
     selectedCoverUrl=data.items?.[0]?.url||"";selectedAssetName=data.items?.[0]?.name||"";
     await loadFactoryImages();
     const usedModel=data.items?.[0]?.model;
-    toast(`已生成 ${data.count} 张配图${usedModel?` · ${publishShortModel(usedModel)}`:""}`);
+    const errors=Array.isArray(data.errors)?data.errors:[];
+    toast(`已生成 ${data.count} 张分镜${usedModel?` · ${publishShortModel(usedModel)}`:""}${errors.length?`；${errors.length} 张失败`:""}`);
   }catch(error){toast(error.message,true);}
   finally{if(button){button.disabled=!providerConfigured("image");button.textContent=old;}}
 }

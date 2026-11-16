@@ -67,6 +67,12 @@ def test_v3_factory_and_publish_preview_contract():
     ):
         assert required in HTML
     assert "/api/jobs/${currentJob.id}/images/generate" in APP_JS
+    assert 'id="image-set-plan"' in HTML
+    assert 'id="publish-safety"' in HTML
+    assert 'id="download-publish-package"' in HTML
+    assert '<option value="9"' in HTML
+    assert 'mode:"image_set"' in APP_JS
+    assert "function renderImageSetPlan" in APP_JS
     assert "/api/vision/analyze" in APP_JS
     assert "/visual-direction" in APP_JS
     assert "function requestVisualDirection" in APP_JS

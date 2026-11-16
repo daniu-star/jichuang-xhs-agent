@@ -41,6 +41,10 @@ class Settings:
     )
     # 灰度模式：readonly=只做观察采集，publish=低频发布灰度，空=正常
     gray_mode: str = os.getenv("XHS_GRAY_MODE", "").strip().lower()
+    # 安全模式：默认关闭自动发布点击。平台只准备内容和发布包，由人工在小红书完成发布。
+    allow_auto_publish: bool = (
+        os.getenv("JICHUANG_ALLOW_AUTO_PUBLISH", "false").lower() == "true"
+    )
     # 人类模拟动作幅度系数：1.0 为真实节奏，沙盒模式会自动压缩
     playwright_action_scale: float = float(
         os.getenv("PLAYWRIGHT_ACTION_SCALE", "1.0") or 1.0

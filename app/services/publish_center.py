@@ -268,6 +268,16 @@ def workbench() -> dict[str, Any]:
             "ready": copy_ready,
         },
         "defaults": {"mode": "dry_run", "publish_form": "image_text"},
+        "safety": {
+            "auto_publish": settings.allow_auto_publish,
+            "manual_package": True,
+            "message": (
+                "自动发布已关闭（安全模式）：这里只准备内容和发布包，最终发布请在"
+                "小红书 App/网页端由本人完成。"
+                if not settings.allow_auto_publish
+                else "自动发布已显式开启；仍建议人工核对后再提交。"
+            ),
+        },
         # 账号未绑定不再是阻塞项：真实发布允许先启动浏览器、由用户确认账号。
         "blocking_total": len(channel["blockers"]),
     }

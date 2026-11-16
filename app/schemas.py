@@ -318,9 +318,10 @@ class WorkspaceUpdateInput(BaseModel):
 
 
 class ImageGenerateInput(BaseModel):
-    count: int = Field(default=3, ge=1, le=6)
+    count: int = Field(default=3, ge=1, le=9)
     style: str = Field(default="", max_length=60)
     prompt: str = Field(default="", max_length=600)
+    mode: str = Field(default="single", pattern=r"^(single|image_set)$")
 
 
 class VisionAnalyzeInput(BaseModel):

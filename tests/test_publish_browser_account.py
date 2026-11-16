@@ -195,8 +195,10 @@ def test_workbench_exposes_saved_accounts_without_cookie_values(
     workbench = publish_center.workbench()
 
     assert workbench["saved_accounts"]
-    account = workbench["saved_accounts"][0]
-    assert account["display_name"] == CREATOR
+    account = next(
+        item for item in workbench["saved_accounts"] if item["display_name"] == CREATOR
+    )
+    assert "cookies" not in account
     assert "cookies" not in account
 
 

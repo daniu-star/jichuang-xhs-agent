@@ -17,6 +17,8 @@ from app.services import integrations
 
 VERSION = 1
 MAX_COVERS = 20
+MAX_NOTE_IMAGES = 6
+MAX_NOTES = 5
 ANALYSIS_FIELDS = (
     ("subject", "主体"),
     ("scene", "场景"),
@@ -24,6 +26,10 @@ ANALYSIS_FIELDS = (
     ("lighting", "光线"),
     ("colors", "配色"),
     ("text_overlay", "封面文字"),
+    ("layout", "版式"),
+    ("typography", "文字排版"),
+    ("information_density", "信息密度"),
+    ("sequence_role", "图片角色"),
 )
 SUMMARY_STATUSES = ("pending", "running", "completed", "failed", "blocked", "skipped")
 
@@ -80,6 +86,11 @@ def _parse_visual_json(text: str) -> dict[str, str]:
         "why_it_works",
         "borrowable",
         "avoid",
+        "medium",
+        "layout",
+        "typography",
+        "information_density",
+        "sequence_role",
     ):
         value = data.get(key)
         if isinstance(value, list):
@@ -113,28 +124,83 @@ def _covers(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return covers
 
 
-def _prompt(signal: dict[str, Any], style: dict[str, Any]) -> str:
+def _gallery_covers(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """整篇笔记分析：只取有多张图的图文笔记，每篇最多 6 张。
+
+    视频笔记在采集端通常只有一张封面，这里跳过；若本批全是单图，
+    调用方会回退到 _covers，保持旧行为。
+    """
+    covers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    notes = 0
+    for signal in signals:
+        refs = [
+            str(ref or "").strip()
+            for ref in (signal.get("media_refs") or [])
+            if re.match(r"^https?://", str(ref or "").strip())
+        ]
+        refs = list(dict.fromkeys(refs))
+        if len(refs) < 2:
+            continue
+        notes += 1
+        for index, url in enumerate(refs[:MAX_NOTE_IMAGES], start=1):
+            if url in seen:
+                continue
+            seen.add(url)
+            covers.append(
+                {
+                    "signal": signal,
+                    "url": url,
+                    "image_index": index,
+                    "image_total": len(refs),
+                }
+            )
+        if notes >= MAX_NOTES or len(covers) >= MAX_COVERS:
+            break
+    return covers[:MAX_COVERS]
+
+
+def _prompt(
+    signal: dict[str, Any],
+    style: dict[str, Any],
+    image_index: int = 1,
+    image_total: int = 1,
+) -> str:
     audience = _clean(style.get("audience") or "同类兴趣用户", 80)
     tone = _clean(style.get("tone") or "朋友式分享", 40)
     visual = _clean(style.get("visual_style") or "实拍质感", 40)
     return (
-        "只分析这张小红书笔记封面，不要分析正文或猜测作者经历。\n"
+        "只分析这张小红书笔记配图，不要分析正文或猜测作者经历。\n"
+        f"这是同一篇笔记的第 {image_index}/{image_total} 张图。\n"
         f"笔记标题：{_clean(signal.get('title'), 120)}\n"
         f"账号目标人群：{audience}；语气：{tone}；偏好视觉：{visual}\n"
         "请返回严格 JSON（不要 Markdown 代码块），字段："
         "subject（主体）、scene（场景）、composition（构图与机位）、"
         "lighting（光线）、colors（配色）、text_overlay（封面文字版式，没有就写“无”）、"
+        "medium（实拍/插画/动漫/3D/CG/拼图）、realism_score（0-100 写实程度）、"
+        "layout（版式，如居中大字/上下对比/九宫格/拼图/无字）、"
+        "typography（文字字体/字号/位置）、"
+        "information_density（低/中/高）、"
+        "sequence_role（封面/结果/细节/过程/对比/清单/CTA）、"
         "why_it_works（为什么有效，40 字内）、"
         "borrowable（可借鉴动作，40 字内）、"
         "avoid（不要照搬的点，30 字内）。"
     )
 
 
-def _item(signal: dict[str, Any], source: str, visual: dict[str, str]) -> dict[str, Any]:
+def _item(
+    signal: dict[str, Any],
+    source: str,
+    visual: dict[str, str],
+    image_index: int = 1,
+    image_total: int = 1,
+) -> dict[str, Any]:
     return {
         "signal_id": signal.get("id"),
         "title": _clean(signal.get("title"), 120),
         "source": source,
+        "image_index": image_index,
+        "image_total": image_total,
         **visual,
     }
 
@@ -148,8 +214,24 @@ def _top_values(items: list[dict[str, Any]], field: str, limit: int = 2) -> list
     return counter.most_common(limit)
 
 
+def _style_mismatch(visual: dict[str, str], style: dict[str, Any]) -> bool:
+    preferred = _clean(style.get("visual_style") or "", 40)
+    if not any(word in preferred for word in ("实拍", "自然", "真实")):
+        return False
+    medium = _clean(visual.get("medium") or "", 40).lower()
+    if any(word in medium for word in ("动漫", "插画", "二次元", "3d", "cg", "漫画")):
+        return True
+    try:
+        score = int(float(visual.get("realism_score") or 100))
+    except (TypeError, ValueError):
+        score = 100
+    return score < 45
+
+
 def _common_patterns(items: list[dict[str, Any]]) -> list[str]:
+    usable = [item for item in items if not item.get("style_mismatch")] or items
     patterns: list[str] = []
+    items = usable
     for field, label in ANALYSIS_FIELDS:
         values = _top_values(items, field)
         if values:
@@ -157,7 +239,13 @@ def _common_patterns(items: list[dict[str, Any]]) -> list[str]:
                 f"{value}（{count}/{len(items)}）" for value, count in values
             )
             patterns.append(f"{label}：{text}")
-    return patterns[:6]
+    media = _top_values(items, "medium", 3)
+    if media:
+        text = "、".join(
+            f"{value}（{count}/{len(items)}）" for value, count in media
+        )
+        patterns.append(f"媒介占比：{text}")
+    return patterns[:10]
 
 
 def _unique(items: list[str], limit: int = 4) -> list[str]:
@@ -209,6 +297,8 @@ def _rules_summary(
         "run_id": run_id,
         "mode": "rules",
         "cover_count": len(covers),
+        "note_count": len({item.get("id") for item in signals}),
+        "image_count": len(covers),
         "analyzed_count": 0,
         "common_patterns": patterns,
         "recommended_directions": directions,
@@ -260,6 +350,8 @@ def _vlm_summary(
         "run_id": run_id,
         "mode": "vlm",
         "cover_count": len(covers),
+        "note_count": len({item.get("signal_id") for item in items}),
+        "image_count": len(covers),
         "analyzed_count": len(items),
         "common_patterns": _common_patterns(items),
         "recommended_directions": directions,
@@ -336,7 +428,8 @@ def run_analysis(run_id: str) -> dict[str, Any]:
                 finished=True,
             )
         style = _style()
-        covers = _covers(signals)
+        gallery = _gallery_covers(signals)
+        covers = gallery or _covers(signals)
         workspace = integrations.public_workspace()
         model = _model_name(workspace)
         if not covers:
@@ -383,33 +476,52 @@ def run_analysis(run_id: str) -> dict[str, Any]:
 
         items: list[dict[str, Any]] = []
         warnings: list[str] = []
+        if gallery:
+            skipped = len(signals) - len({cover["signal"].get("id") for cover in gallery})
+            if skipped:
+                warnings.append(
+                    f"已跳过 {skipped} 条单图/视频笔记，只分析有多图的图文笔记。"
+                )
         for index, cover in enumerate(covers, start=1):
             signal = cover["signal"]
+            image_index = int(cover.get("image_index") or 1)
+            image_total = int(cover.get("image_total") or 1)
             try:
                 result = integrations.analyze_image(
                     cover["url"],
-                    _prompt(signal, style),
+                    _prompt(signal, style, image_index, image_total),
                 )
                 visual = _parse_visual_json(str(result.get("analysis") or ""))
-                items.append(_item(signal, cover["url"], visual))
+                if _style_mismatch(visual, style):
+                    visual["style_mismatch"] = "与账号实拍风格不一致"
+                    warnings.append(
+                        f"第 {index} 张图媒介与账号「实拍质感」不一致，已标记但不参与共性总结。"
+                    )
+                items.append(
+                    _item(signal, cover["url"], visual, image_index, image_total)
+                )
             except Exception as exc:  # noqa: BLE001 - 单张失败保留其余结果
-                warnings.append(f"第 {index} 张封面分析失败：{_clean(exc, 160)}")
+                warnings.append(f"第 {index} 张图分析失败：{_clean(exc, 160)}")
         if not items:
             summary = _rules_summary(
                 run_id,
                 signals,
                 covers,
-                warnings + ["所有封面分析均失败，已降级为标题总结。"],
+                warnings
+                + [
+                    "所有图片分析均失败，可能是图片地址已过期；请重新采集本批内容后再分析。"
+                ],
                 style,
             )
             return _update(
                 run_id,
-                status="completed",
+                status="failed",
                 mode="rules",
                 summary=summary,
                 item_count=len(signals),
                 model=model,
-                error="；".join(warnings)[:1000],
+                error="；".join(warnings)[:1000]
+                or "所有图片分析均失败，请重新采集后再试",
                 finished=True,
             )
 

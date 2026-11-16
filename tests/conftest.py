@@ -28,6 +28,8 @@ os.environ["JICHUANG_AUTO_COPY_LLM"] = "0"
 # load_dotenv 不覆盖已存在的环境变量，所以这里的值优先于 .env。
 os.environ.setdefault("ENABLE_XHS_PUBLISH", "true")
 os.environ["XHS_GRAY_MODE"] = ""
+# 安全模式默认关闭自动发布；既有发布回归用例验证的是「显式允许发布」之后的行为。
+os.environ.setdefault("JICHUANG_ALLOW_AUTO_PUBLISH", "true")
 
 
 def pytest_configure(config: pytest.Config) -> None:

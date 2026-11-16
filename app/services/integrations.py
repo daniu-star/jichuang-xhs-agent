@@ -33,13 +33,16 @@ PROVIDER_LABELS = {
 }
 API_BASE_URL = "http://api.360.cn/v1"
 MODEL_DEFAULTS = {
-    # 用户指定 image 2.6；该模型当前在 360 网关上偶发上游 Forbidden，
-    # generate_images 会按 IMAGE_FALLBACKS 自动降级，避免整条生图链路不可用。
-    "image": "microsoft/mai-image-2.6",
+    # image 2.6 在 360 网关会偶发转到无权限的 Azure 上游（11137/Forbidden），
+    # 默认改用实测可用的 sunburst；2.6 只作为最后兜底，并保留真实错误。
+    "image": "openai/gpt-image-2.5-sunburst",
     "vlm": "google/gemini-3.8-flash",
     "llm": "bytedance/doubao-seed-2-1-pro",
 }
-IMAGE_FALLBACKS = ("openai/gpt-image-2.5-flare",)
+IMAGE_FALLBACKS = (
+    "openai/gpt-image-2.5-flare",
+    "microsoft/mai-image-2.6",
+)
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
@@ -369,8 +372,9 @@ def generate_images(
     prompt: str,
     *,
     count: int = 3,
-    size: str = "1024x1024",
+    size: str = "1024x1536",
     job_id: int | None = None,
+    quality: str = "high",
 ) -> list[dict[str, Any]]:
     """调用 OpenAI 兼容的 images/generations，下载并落到任务 assets 目录。
 
@@ -379,7 +383,7 @@ def generate_images(
     返回项带 ``model`` 字段，前端可以如实显示本次实际使用了哪个模型。
     """
     provider = provider_config("image")
-    count = max(1, min(int(count), 6))
+    count = max(1, min(int(count), 9))
     models = _image_model_chain(provider["model"])
     last_error: IntegrationError | None = None
     data: dict[str, Any] | None = None
@@ -395,7 +399,7 @@ def generate_images(
                     "size": size or provider.get("size") or "1024x1536",
                     # 360 网关对 gpt-image-2.5-flare 要求显式 quality；缺省会被
                     # 上游判定为 invalid field: quality（HTTP 400 / 11137）。
-                    "quality": "medium",
+                    "quality": quality or "high",
                 },
                 provider["api_key"],
                 timeout=DEFAULT_TIMEOUT,

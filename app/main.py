@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import io
 import os
 import re
+import zipfile
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 import logging
@@ -62,6 +65,7 @@ from app.services import (
     account_recommend,
     creator_insights,
     image_direction,
+    image_set,
     job_drafts,
     topic_tasks,
 )
@@ -850,6 +854,50 @@ def job_assets(job_id: int):
     return list_assets(job_id)
 
 
+@app.get("/api/jobs/{job_id}/publish-package")
+def job_publish_package(job_id: int):
+    """导出人工发布包：图片 + 文案 + 操作说明，不接触小红书。"""
+    try:
+        job = get_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="内容任务不存在") from exc
+    assets = [
+        item for item in list_assets(job_id)
+        if Path(item["path"]).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+    ]
+    if not assets:
+        raise HTTPException(status_code=400, detail="当前任务没有可打包的图片")
+    title = str(job.get("selected_title") or job.get("working_title") or "").strip()
+    body = str(job.get("body") or "").strip()
+    tags = [str(tag).strip() for tag in (job.get("tags") or []) if str(tag).strip()]
+    copy_text = (
+        f"标题：{title or '（未填写）'}\n\n"
+        f"正文：\n{body or '（未填写）'}\n\n"
+        f"标签：{' '.join('#' + tag.lstrip('#') for tag in tags) or '（未填写）'}\n"
+    )
+    readme = (
+        "即创 · 小红书自主化运营平台 · 人工发布包\n"
+        "====================================\n\n"
+        "安全模式说明：平台默认不自动点击发布。请由本人打开小红书 App/网页端，\n"
+        "上传本包图片，复制文案后人工核对、发布。\n\n"
+        "发布前核对：\n1. 账号是目标账号\n2. 图片顺序与封面\n"
+        "3. 标题不超过 20 字\n4. 正文、标签、话题\n"
+        "5. 不包含夸大承诺、绝对化用语或伪造效果\n\n"
+        f"任务编号：{job_id}\n"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as package:
+        for index, asset in enumerate(assets, 1):
+            suffix = Path(asset["path"]).suffix.lower()
+            package.write(asset["path"], arcname=f"图片{index:02d}{suffix}")
+        package.writestr("发布文案.txt", copy_text)
+        package.writestr("发布说明.txt", readme)
+    safe_title = re.sub(r'[\/:*?"<>|\s]+', "-", title).strip("-")[:30] or f"job-{job_id}"
+    filename = f"{safe_title}-人工发布包.zip"
+    headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
+    return StreamingResponse(iter([buffer.getvalue()]), media_type="application/zip", headers=headers)
+
+
 @app.post("/api/jobs/{job_id}/assets")
 async def job_assets_upload(
     job_id: int, files: list[UploadFile] = File(...)
@@ -988,12 +1036,93 @@ def _image_prompt(
     )
 
 
+def _image_set_prompt(
+    job: dict, image: dict, style_bible: dict, style: str = "", extra: str = ""
+) -> str:
+    """把一张分镜计划压成独立生图提示词；每张只画自己的角色。"""
+    title = (
+        str(job.get("selected_title") or job.get("working_title") or "")
+        .strip()
+        .rstrip("。；;")
+    )
+    body = str(job.get("body") or "")[:260].replace("\n", " ").strip().rstrip("。；;")
+    negative = "；".join(
+        _brief_sentence(item, "") for item in (image.get("negative") or [])[:10]
+    ).strip("；")
+    style_text = (
+        style.strip()
+        if style.strip() and style.strip() != "follow_batch"
+        else str(style_bible.get("visual_style") or "实拍质感")
+    )
+    parts = [
+        str(image.get("prompt") or "").strip(),
+        f"笔记标题：{title or '未命名'}；正文核心：{body or '暂无'}。",
+        f"本张角色：{image.get('role_label') or image.get('role') or '配图'}。",
+        f"统一风格：{style_text}；整组一致性：{style_bible.get('consistency') or '保持同一人物、色调与光线方向'}。",
+        f"负面提示词（不要出现）：{negative or 'AI 插画；3D；文字；水印；畸形手'}。",
+        "只输出这一张画面，不要拼贴成多图海报；写实摄影质感，避免 AI 漫画/塑料皮肤。",
+    ]
+    if extra.strip():
+        parts.append(f"补充要求：{extra.strip()}")
+    return "\n".join(part for part in parts if part)
+
+
 @app.post("/api/jobs/{job_id}/images/generate")
 def job_images_generate(job_id: int, payload: ImageGenerateInput):
     try:
         job = get_job(job_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="内容任务不存在") from exc
+    if payload.mode == "image_set" and payload.count >= 2:
+        try:
+            built = image_set.build_set(job_id, payload.count, style=payload.style or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        plan = built["plan"]
+        style_bible = plan.get("style_bible") or {}
+        items: list[dict] = []
+        errors: list[dict] = []
+        prompts: list[str] = []
+        for image in plan.get("images") or []:
+            prompt = _image_set_prompt(
+                job, image, style_bible, payload.style, payload.prompt
+            )
+            prompts.append(prompt)
+            try:
+                generated = integrations.generate_images(
+                    prompt,
+                    count=1,
+                    size="1024x1536",
+                    job_id=job_id,
+                    quality="high",
+                )
+            except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮整组
+                errors.append(
+                    {
+                        "index": image.get("index"),
+                        "role": image.get("role"),
+                        "role_label": image.get("role_label"),
+                        "error": str(exc)[:240],
+                    }
+                )
+                continue
+            for item in generated:
+                item["role"] = image.get("role")
+                item["role_label"] = image.get("role_label")
+                item["index"] = image.get("index")
+                items.append(item)
+        if not items:
+            detail = errors[0]["error"] if errors else "图片服务没有返回图片"
+            raise HTTPException(status_code=502, detail=f"配图生成失败：{detail}")
+        return {
+            "items": items,
+            "plan": plan,
+            "prompt": prompts[0] if prompts else "",
+            "count": len(items),
+            "errors": errors,
+            "mode": "image_set",
+        }
+
     brief = image_direction.cached_direction(job_id, job) or image_direction.rules_brief(job)
     prompt = _image_prompt(job, payload.style, payload.prompt, brief=brief)
     try:

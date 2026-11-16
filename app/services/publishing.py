@@ -380,6 +380,10 @@ def prepare(
     """
     if mode not in ("dry_run", "live"):
         raise PublishError("未知的发布模式")
+    if mode == "live" and not settings.allow_auto_publish:
+        raise PublishError(
+            "安全模式已关闭自动发布：请下载人工发布包，在手机/网页端由本人完成发布"
+        )
     if publish_form not in ("", "image_text", "image_only"):
         raise PublishError("视频发布尚未支持，只能选择图文或纯图")
     correlation_id = str(run_context.current().correlation_id or "")
@@ -548,6 +552,10 @@ def confirm(
 ) -> dict[str, Any]:
     session = get_publish_session(session_id)
     correlation_id = str(run_context.current().correlation_id or "")
+    if not settings.allow_auto_publish:
+        raise PublishError(
+            "安全模式已关闭自动发布：请下载人工发布包，在手机/网页端由本人完成发布"
+        )
     if session.get("mode") == "dry_run":
         raise PublishError("这是演练会话，只用于预览，不能提交真实发布")
     if session["status"] != "ready_for_confirmation":

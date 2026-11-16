@@ -276,15 +276,17 @@
 
             <section class="image-studio" id="image-studio">
               <header>
-                <div><span>配图生成</span><h3>一次 3 张，封面 + 内页</h3><p>调用你配置的生图 API；失败不会影响文案，也不会自动重试产生额外费用。</p></div>
+                <div><span>配图生成</span><h3>一组 3—9 张，按封面/结果/细节分镜</h3><p>调用你配置的生图 API；每张独立角色与提示词，失败不会影响文案，也不会自动重试产生额外费用。</p></div>
                 <b class="status-chip" id="image-provider-state">未配置</b>
               </header>
               <div class="image-studio-controls">
                 <label><span>风格</span><select id="image-style"><option value="follow_batch" selected>跟随本批封面（推荐）</option><option value="干净白底信息图">干净白底信息图</option><option value="实拍质感">实拍质感</option><option value="手账拼贴">手账拼贴</option><option value="通勤杂志感">通勤杂志感</option></select></label>
-                <label><span>数量</span><select id="image-count"><option value="3" selected>3 张</option><option value="1">1 张</option><option value="6">6 张</option></select></label>
-                <button class="primary-button" id="generate-images" disabled>生成配图</button>
+                <label><span>数量</span><select id="image-count"><option value="3" selected>3 张</option><option value="5">5 张</option><option value="7">7 张</option><option value="9">9 张</option></select></label>
+                <button class="primary-button" id="generate-images" disabled>生成一组配图</button>
               </div>
               <p class="form-hint" id="image-hint">尚未配置生图 API。配置后可在这里生成；图片只落在本机任务目录。</p>
+              <p class="form-hint">按笔记节奏生成 3–9 张分镜：封面、结果、细节、过程、对比、清单/收尾；每张独立提示词，不是同一张图复制多次。</p>
+              <div id="image-set-plan" class="image-set-plan" hidden></div>
               <div class="asset-grid factory-image-grid" id="factory-images"></div>
               <div class="image-analysis-bar">
                 <input id="vision-image-url" placeholder="留空 = 分析本批采集封面并给当前文案配图方向；填 URL = 只分析这张图">
@@ -370,6 +372,7 @@
             <aside class="panel publish-setup">
               <header><div><span>发布设置</span><h3>账号与形态</h3></div><b id="publish-preview-state">待加载</b></header>
               <div id="publish-readiness" class="publish-readiness"></div>
+              <div id="publish-safety" class="publish-safety hidden"></div>
               <div id="publish-blockers" class="result-list"></div>
               <fieldset class="publish-form-options">
                 <legend>发布形态</legend>
@@ -380,7 +383,7 @@
               <label><span>运行方式</span>
                 <select id="publish-run-mode">
                   <option value="dry_run" selected>演练（填表 + 截图，不发布）</option>
-                  <option value="live">正式发布（最终仍需人工确认）</option>
+                  <option value="live">正式发布（当前安全模式关闭）</option>
                 </select>
               </label>
               <label><span>已保存账号（可选）</span>
@@ -390,6 +393,7 @@
               </label>
               <p class="form-hint" id="publish-saved-account-hint">选择已保存账号会先恢复它的登录态；账号是否为目标账号，仍会在手机预览里让你确认。</p>
               <button class="primary-button full" id="prepare-publish" disabled>打开浏览器并读取账号 <b>→</b></button>
+              <button class="secondary-button full hidden" id="download-publish-package">下载人工发布包（图片 + 文案）</button>
               <p class="form-hint" id="publish-run-hint">演练只会填表并截图；正式发布会先读取账号，再让你确认。</p>
             </aside>
           </div>
@@ -755,7 +759,7 @@
       <p>只需一个 360 智图 Key：VLM 用 Gemini 3.8 Flash 读图，生图走 360 生图工坊同源网关，文案用 DeepSeek V4.1 Flash。Key 只保存在本机，不会上传到即创服务器。</p>
       <ul class="onboarding-list">
         <li><b>VLM</b><span>Gemini 3.8 Flash · 分析配图结构、画面风险与版式</span></li>
-        <li><b>生图</b><span>360 生图工坊 · 把定稿文案变成 3 张小红书配图</span></li>
+        <li><b>生图</b><span>360 生图工坊 · 把定稿文案变成 3—9 张角色化分镜</span></li>
         <li><b>LLM</b><span>DeepSeek V4.1 Flash · 生成标题、正文与标签</span></li>
       </ul>
       <p class="form-hint">配置完成并保存后，才能进入工作台。未配置时弹窗不会关闭，也不会跳过。</p>

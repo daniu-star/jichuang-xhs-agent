@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import uuid
+import zipfile
 
 import pytest
 
@@ -212,7 +214,9 @@ def test_readonly_gray_mode_allows_dry_run_but_rejects_live(monkeypatch):
     monkeypatch.setattr(
         publishing,
         "settings",
-        dataclasses.replace(publishing.settings, gray_mode="readonly"),
+        dataclasses.replace(
+            publishing.settings, gray_mode="readonly", allow_auto_publish=True
+        ),
     )
     with pytest.raises(publishing.PublishError, match="只能演练"):
         publishing.prepare(1, mode="live")
@@ -291,7 +295,12 @@ def test_image_only_allows_empty_copy_but_requires_image():
     assert checks["image_assets"]["status"] == content_gate.PASS
 
 
-def test_video_publish_form_is_rejected():
+def test_video_publish_form_is_rejected(monkeypatch):
+    monkeypatch.setattr(
+        publishing,
+        "settings",
+        dataclasses.replace(publishing.settings, allow_auto_publish=True),
+    )
     with pytest.raises(publishing.PublishError, match="视频发布尚未支持"):
         publishing.prepare(1, publish_form="video")
 
@@ -301,7 +310,9 @@ def test_confirm_requires_creator_confirmation(monkeypatch):
         publishing,
         "settings",
         dataclasses.replace(
-            publishing.settings, publish_base_url="https://www.xiaohongshu.com"
+            publishing.settings,
+            publish_base_url="https://www.xiaohongshu.com",
+            allow_auto_publish=True,
         ),
     )
     session = {
@@ -324,3 +335,64 @@ def test_confirm_requires_creator_confirmation(monkeypatch):
         publishing.confirm(session["id"], creator_confirmed=False, creator_name="")
     with pytest.raises(publishing.PublishError, match="确认当前登录账号"):
         publishing.confirm(session["id"], creator_confirmed=True, creator_name="别的账号")
+
+
+def test_auto_publish_defaults_to_safety_mode(client, monkeypatch):
+    monkeypatch.setattr(
+        publishing,
+        "settings",
+        dataclasses.replace(publishing.settings, allow_auto_publish=False),
+    )
+    from app.services import publish_center
+
+    monkeypatch.setattr(
+        publish_center,
+        "settings",
+        dataclasses.replace(publish_center.settings, allow_auto_publish=False),
+    )
+    body = client.get("/api/publish/workbench").json()
+    assert body["safety"]["auto_publish"] is False
+    assert body["safety"]["manual_package"] is True
+    assert body["defaults"]["mode"] == "dry_run"
+
+
+def test_live_publish_is_blocked_by_default(monkeypatch):
+    job = _make_job()
+    monkeypatch.setattr(
+        publishing,
+        "settings",
+        dataclasses.replace(publishing.settings, allow_auto_publish=False),
+    )
+    with pytest.raises(publishing.PublishError, match="安全模式已关闭自动发布"):
+        publishing.prepare(job["id"], mode="live")
+
+    monkeypatch.setattr(
+        publishing,
+        "get_publish_session",
+        lambda _sid: {
+            "id": "safety-confirm-test",
+            "mode": "live",
+            "status": "ready_for_confirmation",
+        },
+    )
+    with pytest.raises(publishing.PublishError, match="安全模式已关闭自动发布"):
+        publishing.confirm(
+            "safety-confirm-test", creator_confirmed=True, creator_name="若均"
+        )
+
+
+def test_publish_package_contains_images_and_copy(client):
+    job = _make_job()
+    _add_asset(job["id"])
+
+    response = client.get(f"/api/jobs/{job['id']}/publish-package")
+
+    assert response.status_code == 200, response.text
+    assert "attachment" in response.headers.get("content-disposition", "")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        assert any(name.endswith(".png") for name in names)
+        copy_text = archive.read("发布文案.txt").decode("utf-8")
+        assert job["selected_title"] in copy_text
+        note = archive.read("发布说明.txt").decode("utf-8")
+        assert "安全模式" in note

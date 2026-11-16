@@ -87,7 +87,7 @@ def test_single_360_key_configures_all_three_models(local_client):
     assert body["onboarding_required"] is False
     assert body["providers"]["vlm"]["model"] == "google/gemini-3.8-flash"
     assert body["providers"]["llm"]["model"] == "bytedance/doubao-seed-2-1-pro"
-    assert body["providers"]["image"]["model"] == "microsoft/mai-image-2.6"
+    assert body["providers"]["image"]["model"] == "openai/gpt-image-2.5-sunburst"
     for kind in ("image", "vlm", "llm"):
         provider = body["providers"][kind]
         assert provider["base_url"] == "http://api.360.cn/v1"
@@ -157,8 +157,8 @@ def test_image_generation_uses_360_workshop_gateway(local_client, monkeypatch, t
     local_client.put("/api/workspace", json={"api_key": "sk-360-image-8888"})
     integrations.generate_images("test", count=1, job_id=8)
     assert captured["url"] == "http://api.360.cn/v1/images/generations"
-    assert captured["payload"]["model"] == "microsoft/mai-image-2.6"
-    assert captured["payload"]["quality"] == "medium"
+    assert captured["payload"]["model"] == "openai/gpt-image-2.5-sunburst"
+    assert captured["payload"]["quality"] == "high"
     assert captured["api_key"] == "sk-360-image-8888"
 
 

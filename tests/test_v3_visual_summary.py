@@ -228,3 +228,45 @@ def test_image_generation_route_uses_visual_learning(monkeypatch):
     assert "本批采集封面的视觉学习总结" in captured["prompt"]
     assert "人物居中" in captured["prompt"]
     assert response.json()["count"] == 1
+
+
+def test_gallery_covers_reads_multiple_images_per_note():
+    signals = [
+        {
+            "media_refs": [f"https://example.com/note-1-{i}.jpg" for i in range(1, 8)],
+        },
+        {
+            "media_refs": ["https://example.com/note-2-single.jpg"],
+        },
+        {
+            "media_refs": [f"https://example.com/note-3-{i}.jpg" for i in range(1, 4)],
+        },
+    ]
+
+    covers = visual_summary._gallery_covers(signals)
+
+    assert len(covers) == 6 + 3
+    assert covers[0]["image_index"] == 1
+    assert covers[5]["image_index"] == 6
+    assert covers[5]["image_total"] == 7
+    assert covers[6]["image_total"] == 3
+    assert all("note-2-single" not in item["url"] for item in covers)
+
+
+def test_style_mismatch_filters_anime_for_real_photo_account():
+    assert visual_summary._style_mismatch(
+        {"medium": "动漫插画", "realism_score": "90"},
+        {"visual_style": "实拍质感"},
+    )
+    assert visual_summary._style_mismatch(
+        {"medium": "实拍照片", "realism_score": "30"},
+        {"visual_style": "实拍质感"},
+    )
+    assert not visual_summary._style_mismatch(
+        {"medium": "实拍照片", "realism_score": "88"},
+        {"visual_style": "实拍质感"},
+    )
+    assert not visual_summary._style_mismatch(
+        {"medium": "动漫插画", "realism_score": "20"},
+        {"visual_style": "二次元"},
+    )
