@@ -157,3 +157,22 @@ def test_v3_ops_keeps_real_data_containers_and_creator_gate():
     ):
         assert required in HTML
     assert "creator-data-panel" in OPS_JS or "creator-data-panel" in HTML
+
+
+def test_v4_asset_manager_selection_and_publish_package_contract():
+    assert 'id="asset-manager"' in HTML
+    assert 'id="asset-cleanup"' in HTML
+    assert 'id="asset-apply-labels"' in HTML
+    assert 'id="asset-summary"' in HTML
+    assert 'id="download-publish-package"' in HTML
+    assert "data-asset-select" in APP_JS
+    assert "/assets/selection" in APP_JS
+    assert "/assets/order" in APP_JS
+    assert "/assets/cleanup" in APP_JS
+    assert "/assets/apply-ai-labels" in APP_JS
+    assert "asset-card" in APP_JS
+    assert "assetSaving" in APP_JS
+    assert "is-saving" in APP_JS
+    assert "setAssetBusy" in APP_JS
+    assert "_封面" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    assert "manifest.json" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")

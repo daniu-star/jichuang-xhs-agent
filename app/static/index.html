@@ -287,7 +287,17 @@
               <p class="form-hint" id="image-hint">尚未配置生图 API。配置后可在这里生成；图片只落在本机任务目录。</p>
               <p class="form-hint">按笔记节奏生成 3–9 张分镜：封面、结果、细节、过程、对比、清单/收尾；每张独立提示词，不是同一张图复制多次。</p>
               <div id="image-set-plan" class="image-set-plan" hidden></div>
-              <div class="asset-grid factory-image-grid" id="factory-images"></div>
+              <div class="asset-manager" id="asset-manager">
+                <div class="asset-manager-head">
+                  <div><b>素材清单</b><span id="asset-summary">读取中…</span></div>
+                  <div class="asset-manager-actions">
+                    <button type="button" class="text-button" id="asset-apply-labels">补 AI 标识</button>
+                    <button type="button" class="text-button" id="asset-cleanup">清理未选</button>
+                  </div>
+                </div>
+                <div class="form-hint" id="asset-warnings"></div>
+                <div class="asset-grid factory-image-grid" id="factory-images"></div>
+              </div>
               <div class="image-analysis-bar">
                 <input id="vision-image-url" placeholder="留空 = 分析本批采集图片并给当前文案配图方向；填 URL = 只分析这张图">
                 <button class="secondary-button" id="analyze-image">分析本批图片</button>

@@ -1138,7 +1138,21 @@ $$('input[name="publish-form"]').forEach(input=>input.addEventListener("change",
 $("#save-publish-copy")?.addEventListener("click",()=>savePublishCopy(false));
 $("#publish-polish-copy")?.addEventListener("click",()=>requestPolish("publish"));
 $("#factory-polish-copy")?.addEventListener("click",()=>requestPolish("factory"));
-async function loadAssets(){if(!currentJob)return;const assets=await api(`/api/jobs/${currentJob.id}/assets`);const generated=assets.find(x=>x.name.startsWith("gen-"));if(generated&&!selectedCoverUrl){selectedCoverUrl=generated.url;selectedAssetName=generated.name;}$("#asset-grid").innerHTML=assets.map(x=>`<img src="${x.url}" alt="${escapeAttr(x.name)}">`).join("");renderPublishPreview();}
+async function loadAssets(){
+  if(!currentJob)return;
+  try{
+    const data=await api(`/api/jobs/${currentJob.id}/asset-summary`);
+    const items=Array.isArray(data.items)?data.items:[];
+    const selected=items.filter(item=>item.selected);
+    const cover=selected.find(item=>item.is_cover)||selected[0];
+    if(cover){selectedCoverUrl=cover.url;selectedAssetName=cover.name;}
+    const grid=$("#asset-grid");
+    if(grid)grid.innerHTML=selected.length
+      ? `<p class="form-hint">已选 ${selected.length} 张，封面为第 1 张；排序/删除请在内容工厂的「素材清单」调整。</p><div class="asset-grid-inner">${selected.map(item=>`<figure class="asset-thumb${item.is_cover?" is-cover":""}"><img src="${escapeAttr(item.url)}" alt="${escapeAttr(item.name)}"><figcaption>${item.is_cover?"封面":escapeHtml(item.role||item.name)}</figcaption></figure>`).join("")}</div>`
+      : '<div class="result-card muted">还没有选中的图片。先在内容工厂配图并选入发布包。</div>';
+    renderPublishPreview();
+  }catch(error){toast(error.message,true);}
+}
 $("#publish-images").addEventListener("change",async event=>{
   if(!currentJob)return toast("请先创建内容任务",true);const files=[...event.target.files];if(!files.length)return;
   const form=new FormData();files.forEach(file=>form.append("files",file));
@@ -1698,24 +1712,146 @@ function renderPublishPreview(){
   }
   if($("#publish-preview-state"))$("#publish-preview-state").textContent="本机预览";
 }
+let currentAssets = [];
+let currentAssetSummary = {};
+let assetSaving = false;
+function setAssetBusy(busy){
+  assetSaving = busy;
+  const manager = $("#asset-manager");
+  if(manager){ manager.classList.toggle("is-saving", busy); manager.setAttribute("aria-busy", busy ? "true" : "false"); }
+}
+function selectedAssetIds(){
+  return currentAssets.filter(item => item.selected).map(item => Number(item.id));
+}
+function syncAssetCover(){
+  const cover = currentAssets.find(item => item.is_cover);
+  selectedCoverUrl = cover ? cover.url : "";
+  selectedAssetName = cover ? cover.name : "";
+}
+function applyAssetsPayload(data){
+  if (data && Array.isArray(data.items)) currentAssets = data.items;
+  if (data && data.summary) currentAssetSummary = data.summary;
+  renderAssetManager(); syncAssetCover(); renderPreview(); renderPublishPreview();
+}
 async function loadFactoryImages(){
-  if(!currentJob)return;
+  if(!currentJob) return;
   try{
-    const assets=await api(`/api/jobs/${currentJob.id}/assets`);
-    const generated=assets.filter(item=>item.name.startsWith("gen-"));
-    if(generated.length&&!selectedCoverUrl){selectedCoverUrl=generated[0].url;selectedAssetName=generated[0].name;}
-    const grid=$("#factory-images");
-    if(grid)grid.innerHTML=generated.map(item=>`<button class="factory-image${item.url===selectedCoverUrl?" is-cover":""}" data-cover-url="${escapeAttr(item.url)}" data-asset-name="${escapeAttr(item.name)}"><img src="${escapeAttr(item.url)}" alt="${escapeAttr(item.name)}"><span>${item.url===selectedCoverUrl?"当前封面":"设为封面"}</span></button>`).join("")||'<div class="result-card muted">还没有生成配图。配置生图 API 后点「生成配图」。</div>';
-    renderPreview();renderPublishPreview();
+    const data = await api(`/api/jobs/${currentJob.id}/asset-summary`);
+    currentAssets = Array.isArray(data.items) ? data.items : [];
+    currentAssetSummary = data.summary || {};
+    renderAssetManager(); syncAssetCover(); renderPreview(); renderPublishPreview();
   }catch(error){toast(error.message,true);}
 }
-$("#factory-images")?.addEventListener("click",event=>{
-  const button=event.target.closest("[data-cover-url]"); if(!button)return;
-  selectedCoverUrl=button.dataset.coverUrl;selectedAssetName=button.dataset.assetName;
-  $$("#factory-images .factory-image").forEach(el=>el.classList.toggle("is-cover",el===button));
-  $$("#factory-images .factory-image span").forEach(el=>el.textContent="设为封面");
-  const label=button.querySelector("span"); if(label)label.textContent="当前封面";
-  renderPreview();renderPublishPreview();
+function renderAssetManager(){
+  const grid = $("#factory-images"); if(!grid) return;
+  const summary = currentAssetSummary || {};
+  const selectedCount = Number(summary.selected_count || 0);
+  const totalCount = Number(summary.total_count || currentAssets.length || 0);
+  if($("#asset-summary")) $("#asset-summary").textContent = totalCount ? `共 ${totalCount} 张 · 已选 ${selectedCount} 张 · 封面按第一张` : "还没有素材";
+  const warnings = Array.isArray(summary.warnings) ? summary.warnings : [];
+  const warningEl = $("#asset-warnings");
+  if(warningEl){ warningEl.hidden = !warnings.length; warningEl.innerHTML = warnings.map(item => `· ${escapeHtml(item)}`).join("<br>"); }
+  if(!currentAssets.length){
+    grid.innerHTML = '<div class="result-card muted">还没有生成配图。配置生图 API 后点「生成一组配图」，或在上方上传图片。</div>';
+    return;
+  }
+  grid.innerHTML = currentAssets.map((item, index) => {
+    const id = Number(item.id);
+    const selected = !!item.selected;
+    const cover = !!item.is_cover;
+    return `<article class="asset-card${cover ? " is-cover" : ""}${selected ? " is-selected" : " is-unselected"}" data-asset-id="${id}">
+      <img src="${escapeAttr(item.url)}" alt="${escapeAttr(item.name)}" loading="lazy">
+      <div class="asset-card-head"><b>${index + 1}</b><span>${escapeHtml(item.role || item.set_label || "素材")}</span></div>
+      <label class="asset-select"><input type="checkbox" data-asset-select="${id}" ${selected ? "checked" : ""}> 选入发布包</label>
+      <div class="asset-card-actions">
+        <button type="button" class="text-button" data-asset-cover="${id}" ${cover ? "disabled" : ""}>${cover ? "封面" : "设封面"}</button>
+        <button type="button" class="text-button" data-asset-up="${id}" ${index === 0 ? "disabled" : ""}>↑</button>
+        <button type="button" class="text-button" data-asset-down="${id}" ${index === currentAssets.length - 1 ? "disabled" : ""}>↓</button>
+        <button type="button" class="text-button danger-text" data-asset-delete="${id}">删除</button>
+      </div>
+      <span class="asset-ai-tag ${item.has_ai_label ? "ok" : "warn"}">${item.has_ai_label ? "AI 标识已加" : "AI 标识待补"}</span>
+    </article>`;
+  }).join("");
+}
+async function saveAssetSelection(ids, coverId){
+  if(assetSaving) return;
+  setAssetBusy(true);
+  try{
+    const data = await api(`/api/jobs/${currentJob.id}/assets/selection`, {method:"PATCH", body:JSON.stringify({asset_ids:ids, cover_asset_id:coverId ?? null})});
+    applyAssetsPayload(data);
+  } finally { setAssetBusy(false); }
+}
+async function saveAssetSelectionFromDom(){
+  if(assetSaving) return;
+  const ids = [...$$("#factory-images [data-asset-select]:checked")].map(el => Number(el.dataset.assetSelect));
+  if(!ids.length){ toast("至少保留 1 张图片在发布包里", true); renderAssetManager(); return; }
+  const currentCover = currentAssets.find(item => item.is_cover);
+  const coverId = currentCover && ids.includes(Number(currentCover.id)) ? Number(currentCover.id) : ids[0];
+  try{ await saveAssetSelection(ids, coverId); }catch(error){ toast(error.message, true); await loadFactoryImages(); }
+}
+async function saveAssetOrder(ids){
+  if(assetSaving) return;
+  setAssetBusy(true);
+  try{
+    const data = await api(`/api/jobs/${currentJob.id}/assets/order`, {method:"PATCH", body:JSON.stringify({asset_ids:ids})});
+    applyAssetsPayload(data);
+  }catch(error){toast(error.message,true); await loadFactoryImages();}
+  finally{ setAssetBusy(false); }
+}
+$("#factory-images")?.addEventListener("change", event => {
+  if(!event.target.closest("[data-asset-select]")) return;
+  saveAssetSelectionFromDom();
+});
+$("#factory-images")?.addEventListener("click", async event => {
+  if(assetSaving) return;
+  const cover = event.target.closest("[data-asset-cover]");
+  if(cover){
+    const id = Number(cover.dataset.assetCover);
+    const ids = selectedAssetIds(); if(!ids.includes(id)) ids.push(id);
+    try{ await saveAssetSelection(ids, id); }catch(error){ toast(error.message, true); }
+    return;
+  }
+  const up = event.target.closest("[data-asset-up]");
+  const down = event.target.closest("[data-asset-down]");
+  if(up || down){
+    const id = Number((up || down).dataset[up ? "assetUp" : "assetDown"]);
+    const ids = selectedAssetIds(); const index = ids.indexOf(id);
+    if(index < 0) return;
+    const swap = up ? index - 1 : index + 1;
+    if(swap < 0 || swap >= ids.length) return;
+    [ids[index], ids[swap]] = [ids[swap], ids[index]];
+    await saveAssetOrder(ids);
+    return;
+  }
+  const del = event.target.closest("[data-asset-delete]");
+  if(del){
+    if(!confirm("删除这张图片？文件会从任务目录移除。")) return;
+    setAssetBusy(true);
+    try{
+      const data = await api(`/api/jobs/${currentJob.id}/assets/${Number(del.dataset.assetDelete)}`, {method:"DELETE"});
+      applyAssetsPayload(data);
+      toast("已删除图片");
+    }catch(error){toast(error.message,true); await loadFactoryImages();}
+    finally{ setAssetBusy(false); }
+  }
+});
+$("#asset-cleanup")?.addEventListener("click", async () => {
+  if(!currentJob) return;
+  if(!confirm("清理所有未选中的图片文件？此操作不可撤销。")) return;
+  try{
+    const data = await api(`/api/jobs/${currentJob.id}/assets/cleanup`, {method:"POST"});
+    toast(`已清理 ${Number(data.count || 0)} 张未选图片`);
+    await loadFactoryImages();
+  }catch(error){toast(error.message,true);}
+});
+$("#asset-apply-labels")?.addEventListener("click", async () => {
+  if(!currentJob) return;
+  try{
+    const data = await api(`/api/jobs/${currentJob.id}/assets/apply-ai-labels`, {method:"POST"});
+    await loadFactoryImages();
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    toast(warnings.length ? `已补 ${Number(data.count || 0)} 张，${warnings.length} 张失败` : `已补 ${Number(data.count || 0)} 张 AI 标识`);
+  }catch(error){toast(error.message,true);}
 });
 function renderImageSetPlan(plan){
   const box=$("#image-set-plan"); if(!box)return;

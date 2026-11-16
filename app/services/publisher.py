@@ -142,19 +142,25 @@ def publisher_health() -> dict[str, Any]:
 
 
 def list_assets(content_job_id: int) -> list[dict[str, Any]]:
-    asset_dir = settings.assets_dir / str(content_job_id)
-    if not asset_dir.exists():
-        return []
-    return [
-        {
-            "name": path.name,
-            "path": str(path.resolve()),
-            "size": path.stat().st_size,
-            "url": f"/api/jobs/{content_job_id}/assets/{path.name}",
-        }
-        for path in sorted(asset_dir.iterdir())
-        if path.is_file()
-    ]
+    """发布使用的图片清单：只取用户选中的素材，并按封面/顺序返回。"""
+    from app.services.asset_sets import package_assets
+
+    try:
+        return package_assets(content_job_id)
+    except Exception:  # noqa: BLE001 - 旧数据库尚未迁移时回退文件目录
+        asset_dir = settings.assets_dir / str(content_job_id)
+        if not asset_dir.exists():
+            return []
+        return [
+            {
+                "name": path.name,
+                "path": str(path.resolve()),
+                "size": path.stat().st_size,
+                "url": f"/api/jobs/{content_job_id}/assets/{path.name}",
+            }
+            for path in sorted(asset_dir.iterdir())
+            if path.is_file()
+        ]
 
 
 def prepare_publish(

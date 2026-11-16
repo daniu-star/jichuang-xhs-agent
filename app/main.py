@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+import hashlib
 import io
+import json
 import os
 import re
 import zipfile
@@ -53,6 +55,9 @@ from app.schemas import (
     WorkspaceUpdateInput,
     CreatorCookieInput,
     ImageGenerateInput,
+    AssetSelectionInput,
+    AssetOrderInput,
+    AssetLabelInput,
     VisualDirectionInput,
     XhsCookieInput,
     XhsCollectInput,
@@ -64,6 +69,7 @@ from app.services import publish_center
 from app.services import (
     account_recommend,
     creator_insights,
+    asset_sets,
     image_direction,
     image_set,
     job_drafts,
@@ -851,48 +857,136 @@ def web_model_run_get(run_id: str):
 
 
 @app.get("/api/jobs/{job_id}/assets")
-def job_assets(job_id: int):
-    return list_assets(job_id)
+def job_assets(job_id: int, set_id: str = Query(default="")):
+    try:
+        return asset_sets.list_assets(job_id, set_id=set_id or None)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}/asset-summary")
+def job_asset_summary(job_id: int):
+    try:
+        return {
+            "summary": asset_sets.summary(job_id),
+            "items": asset_sets.list_assets(job_id),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/jobs/{job_id}/assets/selection")
+def job_assets_selection(job_id: int, payload: AssetSelectionInput):
+    try:
+        items = asset_sets.update_selection(
+            job_id, payload.asset_ids, cover_asset_id=payload.cover_asset_id
+        )
+        return {"items": items, "summary": asset_sets.summary(job_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/jobs/{job_id}/assets/order")
+def job_assets_order(job_id: int, payload: AssetOrderInput):
+    try:
+        items = asset_sets.reorder(job_id, payload.asset_ids)
+        return {"items": items, "summary": asset_sets.summary(job_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/jobs/{job_id}/assets/{asset_id}")
+def job_asset_delete(job_id: int, asset_id: int):
+    try:
+        return {"items": asset_sets.delete_asset(job_id, asset_id), "summary": asset_sets.summary(job_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/assets/cleanup")
+def job_assets_cleanup(job_id: int):
+    try:
+        return asset_sets.cleanup_unselected(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/assets/apply-ai-labels")
+def job_assets_apply_labels(job_id: int, payload: AssetLabelInput | None = None):
+    try:
+        return asset_sets.apply_ai_labels(job_id, payload.asset_ids if payload else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/jobs/{job_id}/publish-package")
-def job_publish_package(job_id: int):
-    """导出人工发布包：图片 + 文案 + 操作说明，不接触小红书。"""
+def job_publish_package(job_id: int, set_id: str = Query(default="")):
+    """导出人工发布包：只打包选中图片，按封面/顺序命名，并带 AI 声明。"""
     try:
         job = get_job(job_id)
+        assets = asset_sets.package_assets(job_id, set_id=set_id or None)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="内容任务不存在") from exc
-    assets = [
-        item for item in list_assets(job_id)
-        if Path(item["path"]).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
-    ]
     if not assets:
-        raise HTTPException(status_code=400, detail="当前任务没有可打包的图片")
+        raise HTTPException(status_code=400, detail="当前任务没有选中的图片，请先在素材管理里选择")
+    asset_sets.apply_ai_labels(job_id, [item["id"] for item in assets])
+    assets = asset_sets.package_assets(job_id, set_id=set_id or None)
     title = str(job.get("selected_title") or job.get("working_title") or "").strip()
     body = str(job.get("body") or "").strip()
     tags = [str(tag).strip() for tag in (job.get("tags") or []) if str(tag).strip()]
+    disclosure = "本包图片包含 AI 生成或 AI 辅助处理内容，发布时请按平台规则主动声明。"
     copy_text = (
         f"标题：{title or '（未填写）'}\n\n"
         f"正文：\n{body or '（未填写）'}\n\n"
-        f"标签：{' '.join('#' + tag.lstrip('#') for tag in tags) or '（未填写）'}\n"
+        f"标签：{' '.join('#' + tag.lstrip('#') for tag in tags) or '（未填写）'}\n\n"
+        f"AI 声明：{disclosure}\n"
     )
     readme = (
         "即创 · 小红书自主化运营平台 · 人工发布包\n"
         "====================================\n\n"
         "安全模式说明：平台默认不自动点击发布。请由本人打开小红书 App/网页端，\n"
         "上传本包图片，复制文案后人工核对、发布。\n\n"
-        "发布前核对：\n1. 账号是目标账号\n2. 图片顺序与封面\n"
+        f"AI 标识说明：{disclosure}\n"
+        "图片右下角已加“AI 生成”角标，文件元数据也写入了 AI 标记；\n"
+        "发布时请同时使用平台的 AI 内容声明入口。\n\n"
+        "发布前核对：\n1. 账号是目标账号\n2. 图片顺序与封面（01 为封面）\n"
         "3. 标题不超过 20 字\n4. 正文、标签、话题\n"
         "5. 不包含夸大承诺、绝对化用语或伪造效果\n\n"
         f"任务编号：{job_id}\n"
     )
+    manifest = {
+        "job_id": job_id,
+        "title": title,
+        "tags": tags,
+        "set_id": set_id or (assets[0].get("set_id") if assets else ""),
+        "publish_form": "image_text",
+        "ai_disclosure": disclosure,
+        "assets": [
+            {
+                "order": index,
+                "file": "",
+                "role": item.get("role") or "",
+                "is_cover": bool(item.get("is_cover")),
+                "has_ai_label": bool(item.get("has_ai_label")),
+                "size": item.get("size") or 0,
+                "sha256": hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest(),
+            }
+            for index, item in enumerate(assets, 1)
+        ],
+    }
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as package:
         for index, asset in enumerate(assets, 1):
             suffix = Path(asset["path"]).suffix.lower()
-            package.write(asset["path"], arcname=f"图片{index:02d}{suffix}")
+            arcname = f"{index:02d}_封面{suffix}" if asset.get("is_cover") else f"{index:02d}_图片{suffix}"
+            package.write(asset["path"], arcname=arcname)
+            manifest["assets"][index - 1]["file"] = arcname
         package.writestr("发布文案.txt", copy_text)
         package.writestr("发布说明.txt", readme)
+        package.writestr(
+            "manifest.json",
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+        )
     safe_title = re.sub(r'[\/:*?"<>|\s]+', "-", title).strip("-")[:30] or f"job-{job_id}"
     filename = f"{safe_title}-人工发布包.zip"
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
@@ -926,7 +1020,8 @@ async def job_assets_upload(
         target = asset_dir / f"{index:02d}-{stem[:50]}{suffix}"
         target.write_bytes(content)
         saved.append(target.name)
-    return {"saved": saved, "items": list_assets(job_id)}
+    items = asset_sets.register_uploaded(job_id, saved)
+    return {"saved": saved, "items": items, "summary": asset_sets.summary(job_id)}
 
 
 @app.get("/api/jobs/{job_id}/assets/{filename}")
@@ -1122,6 +1217,26 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
         if not items:
             detail = errors[0]["error"] if errors else "图片服务没有返回图片"
             raise HTTPException(status_code=502, detail=f"配图生成失败：{detail}")
+        try:
+            asset_sets.register_generated(
+                job_id,
+                items,
+                label=f"AI 分镜 {len(items)} 张",
+                prompt_hash=asset_sets.prompt_hash(chr(10).join(prompts)),
+            )
+            asset_sets.apply_ai_labels(job_id)
+            rows = {
+                row["filename"]: row
+                for row in asset_sets.list_assets(job_id)
+                if row.get("selected")
+            }
+            for item in items:
+                row = rows.get(Path(item.get("path") or "").name)
+                if row:
+                    item["asset_id"] = row["id"]
+                    item["has_ai_label"] = bool(row.get("has_ai_label"))
+        except Exception:  # noqa: BLE001 - 图片已生成，登记失败不要丢弃结果
+            LOGGER.exception("配图登记失败 job=%s", job_id)
         return {
             "items": items,
             "plan": plan,
@@ -1137,6 +1252,16 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
         images = integrations.generate_images(
             prompt, count=payload.count, size="1024x1536", job_id=job_id
         )
+        try:
+            asset_sets.register_generated(
+                job_id,
+                images,
+                label=f"AI 配图 {len(images)} 张",
+                prompt_hash=asset_sets.prompt_hash(prompt),
+            )
+            asset_sets.apply_ai_labels(job_id)
+        except Exception:  # noqa: BLE001 - 图片已生成，登记失败不要丢弃结果
+            LOGGER.exception("配图登记失败 job=%s", job_id)
         return {"items": images, "prompt": prompt, "count": len(images)}
     except integrations.IntegrationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

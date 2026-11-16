@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from app.config import settings
-from app.services import accounts, behavior, content_gate, integrations, publish_accounts, publishing
+from app.services import accounts, asset_sets, behavior, content_gate, integrations, publish_accounts, publishing
 from app.services.agent import get_job, list_jobs
 from app.services.publisher import list_assets, list_publish_sessions, publisher_health
 
@@ -188,6 +188,17 @@ def _quota_state(account_id: str) -> dict[str, Any]:
 
 def _job_item(job: dict[str, Any], account_id: str) -> dict[str, Any]:
     assets = list_assets(job["id"])
+    try:
+        asset_summary = asset_sets.summary(job["id"])
+    except Exception:  # noqa: BLE001 - 旧数据库尚未迁移时按文件清单降级
+        asset_summary = {
+            "total_count": len(assets),
+            "selected_count": len(assets),
+            "cover_asset_id": None,
+            "cover_url": (assets[0].get("url") or "") if assets else "",
+            "has_unlabeled": False,
+            "warnings": [],
+        }
     gate: dict[str, Any] = {}
     try:
         gate = content_gate.evaluate(job["id"], account_id=account_id)
@@ -202,8 +213,11 @@ def _job_item(job: dict[str, Any], account_id: str) -> dict[str, Any]:
         "status": job.get("status") or "",
         "publish_mode": job.get("publish_mode") or "image_text",
         "updated_at": job.get("updated_at") or "",
-        "image_count": len(assets),
-        "cover_url": (assets[0].get("url") or "") if assets else "",
+        "image_count": int(asset_summary.get("selected_count") or 0),
+        "asset_total": int(asset_summary.get("total_count") or 0),
+        "cover_url": str(asset_summary.get("cover_url") or ""),
+        "asset_warnings": asset_summary.get("warnings") or [],
+        "has_unlabeled": bool(asset_summary.get("has_unlabeled")),
         "tags_count": len(job.get("tags") or []),
         "can_publish": bool(gate.get("can_publish")),
         "blocking": [

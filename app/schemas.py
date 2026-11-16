@@ -324,6 +324,19 @@ class ImageGenerateInput(BaseModel):
     mode: str = Field(default="single", pattern=r"^(single|image_set)$")
 
 
+class AssetSelectionInput(BaseModel):
+    asset_ids: list[int] = Field(default_factory=list)
+    cover_asset_id: Optional[int] = None
+
+
+class AssetOrderInput(BaseModel):
+    asset_ids: list[int] = Field(default_factory=list)
+
+
+class AssetLabelInput(BaseModel):
+    asset_ids: Optional[list[int]] = None
+
+
 class VisionAnalyzeInput(BaseModel):
     image_url: str = Field(default="", max_length=2000)
     job_id: Optional[int] = None

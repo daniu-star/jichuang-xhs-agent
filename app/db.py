@@ -13,7 +13,7 @@ from typing import Any, Iterator
 from app.config import settings
 
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 # 迁移必须幂等，且只能新增结构或补齐缺失列；不得删除历史数据。
 MIGRATIONS: tuple[tuple[int, str], ...] = (
@@ -40,6 +40,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (21, "v3_signal_visual_summary"),
     (22, "v3_publish_workbench"),
     (23, "v3_publish_automation"),
+    (24, "v4_asset_sets"),
 )
 
 
@@ -900,6 +901,62 @@ def _migration_v3_publish_automation(conn: sqlite3.Connection) -> None:
     _add_column(conn, "publish_sessions", "account_confirmed_at", "TEXT NOT NULL DEFAULT ''")
 
 
+def _migration_v4_asset_sets(conn: sqlite3.Connection) -> None:
+    """V4 阶段一：把文件系统里的图片变成可选择、可排序的素材清单。
+
+    图片仍落在任务目录，数据库只记录清单与顺序；这样旧任务无需批量搬文件，
+    首次访问时按自然序惰性回填即可。``selected`` 决定发布包与发布检查使用
+    哪些图，``is_cover`` 只决定第一张封面。
+    """
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS asset_sets (
+            id TEXT PRIMARY KEY,
+            job_id INTEGER NOT NULL REFERENCES content_jobs(id) ON DELETE CASCADE,
+            label TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'legacy',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS content_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id INTEGER NOT NULL REFERENCES content_jobs(id) ON DELETE CASCADE,
+            set_id TEXT NOT NULL REFERENCES asset_sets(id) ON DELETE CASCADE,
+            filename TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            role TEXT NOT NULL DEFAULT '',
+            is_cover INTEGER NOT NULL DEFAULT 0,
+            selected INTEGER NOT NULL DEFAULT 1,
+            size INTEGER NOT NULL DEFAULT 0,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            model TEXT NOT NULL DEFAULT '',
+            prompt_hash TEXT NOT NULL DEFAULT '',
+            has_ai_label INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(job_id, filename)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_content_assets_job_position"
+        " ON content_assets (job_id, position, id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_content_assets_set_position"
+        " ON content_assets (set_id, position, id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_asset_sets_job"
+        " ON asset_sets (job_id, created_at)"
+    )
+
+
 _MIGRATION_HANDLERS = {
     2: _migration_topic_evidence_mode,
     3: _migration_stage1_data_foundation,
@@ -923,6 +980,7 @@ _MIGRATION_HANDLERS = {
     21: _migration_v3_signal_visual_summary,
     22: _migration_v3_publish_workbench,
     23: _migration_v3_publish_automation,
+    24: _migration_v4_asset_sets,
 }
 
 
@@ -1250,6 +1308,8 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "template_candidates",
     "scheduled_jobs",
     "access_audit",
+    "asset_sets",
+    "content_assets",
 )
 
 

@@ -124,10 +124,27 @@ def _check(code: str, label: str, status: str, detail: str = "") -> dict[str, An
 
 
 def _asset_files(content_job_id: int) -> list[Path]:
+    """发布闸门检查用户选中的图片，同时保留目录里的视频/未知文件用于拦截。"""
+    from app.services.asset_sets import package_assets
+
+    selected: list[Path] = []
+    try:
+        selected = [Path(item["path"]) for item in package_assets(content_job_id)]
+    except Exception:  # noqa: BLE001 - 旧数据库尚未迁移时回退文件目录
+        pass
     asset_dir = settings.assets_dir / str(content_job_id)
     if not asset_dir.exists():
-        return []
-    return sorted(path for path in asset_dir.iterdir() if path.is_file())
+        return selected
+    # package_assets 只收图片；视频/未知文件不进入发布包，但必须让闸门明确拦截。
+    selected_names = {path.name for path in selected}
+    extras = sorted(
+        path
+        for path in asset_dir.iterdir()
+        if path.is_file()
+        and path.name not in selected_names
+        and path.suffix.lower() not in IMAGE_EXTS
+    )
+    return selected + extras
 
 
 def compute_content_hash(
