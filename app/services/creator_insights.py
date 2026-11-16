@@ -154,11 +154,12 @@ def _capture(account: dict[str, Any]) -> dict[str, Any]:
     title = ""
     with sync_playwright() as pw:
         browser = None
-        # 复用本机浏览器缓存，避免创作者中心静态资源每次冷启动都重新下载；
+        # 按账号隔离 Profile，避免不同账号的登录态互相覆盖；
         # Profile 被其它登录流程占用时退回到一次性上下文，不阻断只读读取。
+        profile_dir = settings.account_browser_profile(str(account.get("key") or ""))
         try:
             context = pw.chromium.launch_persistent_context(
-                str(settings.browser_profile),
+                str(profile_dir),
                 headless=True,
                 viewport={"width": 1440, "height": 960},
                 locale="zh-CN",
@@ -169,6 +170,7 @@ def _capture(account: dict[str, Any]) -> dict[str, Any]:
                 viewport={"width": 1440, "height": 960}, locale="zh-CN"
             )
         try:
+            context.clear_cookies()
             context.add_cookies(cookies)
             page = context.pages[0] if context.pages else context.new_page()
 
