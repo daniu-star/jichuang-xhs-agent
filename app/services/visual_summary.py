@@ -21,8 +21,10 @@ VERSION = 1
 MAX_COVERS = 20
 MAX_NOTE_IMAGES = 6
 MAX_NOTES = 5
-VLM_MAX_ATTEMPTS = 2
-VLM_RETRYABLE = re.compile(r"空内容|连接失败|timed out|超时|不是 JSON|无法解析|HTTP 5\d\d")
+VLM_MAX_ATTEMPTS = 3
+VLM_WORKERS = 2
+VLM_RETRYABLE = re.compile(r"空内容|连接失败|timed out|超时|不是 JSON|无法解析|HTTP 5\d\d|429|限流|频繁")
+SENSITIVE_AUDIENCE = re.compile(r"女生|女孩|少女|未成年|学生|萝莉|美女|颜值|年轻女")
 ANALYSIS_FIELDS = (
     ("subject", "主体"),
     ("scene", "场景"),
@@ -165,13 +167,21 @@ def _gallery_covers(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return covers[:MAX_COVERS]
 
 
+def _safe_audience(value: Any) -> str:
+    """视觉分析不需要未成年/性别化受众标签；这类词会触发网关空响应。"""
+    audience = _clean(value or "", 80)
+    if not audience or SENSITIVE_AUDIENCE.search(audience):
+        return "目标用户"
+    return audience
+
+
 def _prompt(
     signal: dict[str, Any],
     style: dict[str, Any],
     image_index: int = 1,
     image_total: int = 1,
 ) -> str:
-    audience = _clean(style.get("audience") or "同类兴趣用户", 80)
+    audience = _safe_audience(style.get("audience"))
     tone = _clean(style.get("tone") or "朋友式分享", 40)
     visual = _clean(style.get("visual_style") or "实拍质感", 40)
     return (
@@ -517,14 +527,14 @@ def run_analysis(run_id: str) -> dict[str, Any]:
                 except Exception as exc:  # noqa: BLE001 - 单张失败保留其余结果
                     last_error = exc
                     if attempt < VLM_MAX_ATTEMPTS and VLM_RETRYABLE.search(str(exc)):
-                        time.sleep(1.2 * attempt)
+                        time.sleep(1.8 * attempt)
                         continue
                     break
             return index, None, [f"第 {index} 张图分析失败：{_clean(last_error, 160)}"]
 
-        # VLM 单张约 30-60 秒；3 路并发在不压垮网关的前提下缩短整批分析时间。
+        # VLM 单张约 30-60 秒；2 路并发控制网关压力，单张失败由重试兜底。
         results: list[tuple[int, dict[str, Any] | None, list[str]]] = []
-        with ThreadPoolExecutor(max_workers=min(3, len(covers))) as pool:
+        with ThreadPoolExecutor(max_workers=min(VLM_WORKERS, len(covers))) as pool:
             futures = [pool.submit(analyze_one, index, cover) for index, cover in enumerate(covers, start=1)]
             for future in as_completed(futures):
                 results.append(future.result())

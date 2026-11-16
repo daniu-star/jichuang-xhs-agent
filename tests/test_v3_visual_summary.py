@@ -309,3 +309,18 @@ def test_common_patterns_ignores_video_call_ui_noise():
     ]
     patterns = visual_summary._common_patterns(items)
     assert "正在呼叫" not in " ".join(patterns)
+
+
+def test_prompt_neutralises_sensitive_audience():
+    prompt = visual_summary._prompt(
+        {"title": "原图直出也能看", "content": ""},
+        {"audience": "不会修图的年轻女生", "tone": "朋友式分享", "visual_style": "手账拼贴"},
+    )
+    assert "年轻女生" not in prompt
+    assert "目标用户" in prompt
+
+    normal = visual_summary._prompt(
+        {"title": "原图直出也能看", "content": ""},
+        {"audience": "想学修图的上班族", "tone": "朋友式分享", "visual_style": "手账拼贴"},
+    )
+    assert "想学修图的上班族" in normal
