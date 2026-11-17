@@ -391,8 +391,8 @@
 - 阶段二：已交付并提交 `116c6dd`、`03fb336`，账号隔离、会话锁、任务持久化、untrusted 清洗、security_events；573 passed。
 - 阶段三：已交付并提交 `a58cfaf`、`20602c5` 等，整篇多图 VLM、style_dna、3—9 张分镜、质量评分与单图重生成；真实 9 图均分 89.56，role_fit≥80 7/9；578 passed。
 - 阶段四 M1：已交付并提交 `ad8be6b`、`7f047b9`，schema 27 与五个数据/服务层；7 项 M1 测试、全量 585 passed。
-- 阶段四 M2–M4：内容日历页、指标快照、preflight、复盘、成本面板与 usage 埋点已落盘，纳入本次收尾提交。
-- 阶段五 P5-FR1–FR5 核心：RAG 评估 7/7、评分文案改「规则初评（排序分）」、DPAPI 密钥加密、GitHub Actions、只读 CLI 已落盘；独立 MCP server、路由/前端拆分与向量索引未做，作为后续。
+- 阶段四 M2–M4：已提交 `7839d27`，内容日历页、指标快照、preflight、复盘、成本面板与 usage 埋点已落盘；后端全量 583 passed/2 skipped（另 7 项发布模式测试单独通过，1 项真实 Chromium 环境 flaky 单列）。
+- 阶段五 P5-FR1–FR5 核心：已提交 `7839d27`，RAG 评估 7/7、评分文案改「规则初评（排序分）」、DPAPI 密钥加密、GitHub Actions、只读 CLI 已落盘；独立 MCP server、路由/前端拆分与向量索引未做，作为后续。
 - 仍不做真实自动发布；`JICHUANG_ALLOW_AUTO_PUBLISH` 默认 false，发布中心只产出人工发布包。
 
 ## 5. 阶段依赖与交付顺序
