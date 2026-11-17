@@ -28,6 +28,27 @@ COOKIE_FIELDS = (
     "sameSite",
 )
 
+ROLE_COLLECTION = "collection"
+ROLE_PUBLISH = "publish"
+ACCOUNT_ROLES = (ROLE_COLLECTION, ROLE_PUBLISH)
+
+
+def normalise_roles(value: Any, *, default: Iterable[str] = (ROLE_PUBLISH,)) -> list[str]:
+    """把角色元数据收敛成 collection/publish 列表；旧账号默认发布角色。"""
+    if isinstance(value, str):
+        value = [value]
+    roles: list[str] = []
+    for item in value or []:
+        role = str(item or "").strip().lower()
+        if role in ACCOUNT_ROLES and role not in roles:
+            roles.append(role)
+    if not roles:
+        for item in default:
+            role = str(item or "").strip().lower()
+            if role in ACCOUNT_ROLES and role not in roles:
+                roles.append(role)
+    return roles
+
 
 def _root() -> Path:
     return settings.data_dir / "publish_accounts"
@@ -98,6 +119,7 @@ def save_snapshot(
     cookies: Iterable[dict[str, Any]],
     *,
     account_id: str = "",
+    roles: Iterable[str] = (ROLE_PUBLISH,),
 ) -> dict[str, Any]:
     """保存一次登录快照；返回不含 Cookie 值的元数据。"""
     clean_name = _normalise_name(name)
@@ -109,6 +131,15 @@ def save_snapshot(
     key = key_for(clean_name, clean_cookies, account_id=account_id)
     directory = _root() / key
     directory.mkdir(parents=True, exist_ok=True)
+    existing_roles: list[str] = []
+    try:
+        existing = json.loads((directory / "account.json").read_text(encoding="utf-8"))
+        if isinstance(existing, dict):
+            existing_roles = normalise_roles(existing.get("roles"), default=())
+    except (OSError, ValueError):
+        existing_roles = []
+    normalised = normalise_roles(roles, default=())
+    merged_roles = normalise_roles([*existing_roles, *normalised], default=(ROLE_PUBLISH,))
     now = _now()
     _atomic_json(directory / "cookies.json", clean_cookies)
     metadata = {
@@ -117,6 +148,7 @@ def save_snapshot(
         "display_name": clean_name,
         "avatar": str(avatar or ""),
         "cookie_count": len(clean_cookies),
+        "roles": merged_roles,
         "updated_at": now,
     }
     _atomic_json(directory / "account.json", metadata)
@@ -145,7 +177,11 @@ def load_snapshot(key: str) -> dict[str, Any] | None:
         return None
     if not isinstance(metadata, dict) or not isinstance(cookies, list):
         return None
-    return {**metadata, "cookies": _clean_cookies(cookies)}
+    return {
+        **metadata,
+        "roles": normalise_roles(metadata.get("roles")),
+        "cookies": _clean_cookies(cookies),
+    }
 
 
 def load_cookie_items(key: str) -> list[dict[str, Any]]:
@@ -160,5 +196,33 @@ def list_accounts() -> list[dict[str, Any]]:
         return []
     if not isinstance(index, dict):
         return []
-    items = [value for value in index.values() if isinstance(value, dict)]
+    items = []
+    for value in index.values():
+        if not isinstance(value, dict):
+            continue
+        items.append({**value, "roles": normalise_roles(value.get("roles"))})
     return sorted(items, key=lambda item: str(item.get("updated_at") or ""), reverse=True)
+
+
+def cookie_string_to_items(cookie_string: str) -> list[dict[str, Any]]:
+    """把浏览器导出的 `a=b; c=d` Cookie 串转成快照 Cookie 项。"""
+    items: list[dict[str, Any]] = []
+    for part in str(cookie_string or "").split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.strip().split("=", 1)
+        name = name.strip()
+        if not name:
+            continue
+        items.append(
+            {
+                "name": name,
+                "value": value.strip(),
+                "domain": ".xiaohongshu.com",
+                "path": "/",
+                "httpOnly": False,
+                "secure": True,
+                "sameSite": "Lax",
+            }
+        )
+    return items

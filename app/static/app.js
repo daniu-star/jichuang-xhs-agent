@@ -914,7 +914,7 @@ async function loadPublishCenter(){
   clearInterval(publishPoller);
   try{
     publishWorkbench=await api("/api/publish/workbench");
-    populateSavedAccounts(publishWorkbench?.saved_accounts);
+    populateSavedAccounts(publishWorkbench?.saved_accounts, publishWorkbench?.default_publish_account_key);
     const modeSelect=$("#publish-run-mode");
     const autoPublish=publishWorkbench?.safety?.auto_publish!==false;
     if(modeSelect&&!publishRunModeTouched)modeSelect.value=autoPublish&&publishWorkbench?.channel?.ready?"live":"dry_run";
@@ -1214,7 +1214,7 @@ $("#download-publish-package")?.addEventListener("click",()=>{
 });
 function statusLabel(status){return({starting:"正在启动",opening_creator:"正在打开发布页",filling:"正在填写",waiting_login:"等待登录新账号",ready_for_confirmation:"等待人工确认",publishing:"正在发布",published:"发布成功",needs_login:"需要重新登录",failed:"发布准备失败",result_unknown:"发布结果待核对",cancelled:"会话已取消"})[status]||status;}
 function publishSessionPayload(data){return data?.session||data;}
-function populateSavedAccounts(items){
+function populateSavedAccounts(items, defaultKey=""){
   const select=$("#publish-saved-account");
   if(!select)return;
   const current=select.value;
@@ -1225,6 +1225,7 @@ function populateSavedAccounts(items){
   });
   select.innerHTML='<option value="">当前浏览器账号</option>'+options.join("");
   if(current&&[...select.options].some(option=>option.value===current))select.value=current;
+  else if(defaultKey&&[...select.options].some(option=>option.value===defaultKey))select.value=defaultKey;
 }
 function closeAccountModal(){ $("#account-modal")?.classList.add("hidden"); }
 function openBrowserAccountPrompt(session=currentPublishSession){
@@ -2200,11 +2201,88 @@ function startCookieLoginPolling(){
     }catch(e){clearInterval(cookieLoginPoller);toast(e.message,true);$("#xhs-cookie-login").disabled=false;}
   },2000);
 }
+// ---- 采集/发布账号池 ----
+let loginAccountCache=null;
+let collectionLoginPoller=null;
+function loginAccountOption(item){
+  const roles=Array.isArray(item.roles)?item.roles:[];
+  const suffix=roles.includes("collection")&&roles.includes("publish")?" · 双角色":roles.includes("collection")?" · 采集":" · 发布";
+  const updated=String(item.updated_at||"").slice(5,10).replace("-","/");
+  const dateMark=updated?` · ${updated}`:"";
+  return `<option value="${escapeAttr(item.key||"")}">${escapeHtml(item.display_name||"未命名账号")}${suffix}${dateMark}</option>`;
+}
+async function loadLoginAccounts(){
+  const data=await api("/api/login-accounts");
+  loginAccountCache=data;
+  const items=data.items||[];
+  const collection=$("#collection-account-select");
+  const publish=$("#publish-account-select");
+  if(collection){
+    collection.innerHTML='<option value="">默认采集 Cookie</option>'+items.filter(item=>(item.roles||[]).includes("collection")).map(loginAccountOption).join("");
+    if(data.collection_key)collection.value=data.collection_key;
+  }
+  if(publish){
+    publish.innerHTML='<option value="">发布时再选择</option>'+items.filter(item=>(item.roles||[]).includes("publish")).map(loginAccountOption).join("");
+    if(data.publish_key)publish.value=data.publish_key;
+  }
+  const hint=$("#login-account-hint");
+  if(hint){
+    const current=data.collection_label?`采集：${data.collection_label}`:"采集：未设置";
+    const pub=data.publish_label?`发布：${data.publish_label}`:"发布：未设置";
+    hint.textContent=`${current} · ${pub} · 采集与发布建议使用不同账号，仅做职责隔离。`;
+  }
+}
+async function applyCollectionAccount(){
+  const key=$("#collection-account-select")?.value||"";
+  if(!key)return toast("请先选择采集账号",true);
+  const data=await api("/api/login-accounts/collection",{method:"PUT",body:JSON.stringify({key})});
+  toast(data.message||"采集账号已切换");
+  await loadLoginAccounts();loadCookieStatus();
+}
+async function applyPublishAccount(){
+  const key=$("#publish-account-select")?.value||"";
+  if(!key)return toast("请先选择发布账号",true);
+  const data=await api("/api/login-accounts/publish",{method:"PUT",body:JSON.stringify({key})});
+  toast(data.message||"默认发布账号已设置");
+  await loadLoginAccounts();
+}
+async function addCollectionAccount(){
+  const label=window.prompt("给这个采集账号起个名字（用于区分）","采集账号");
+  if(!label||!label.trim())return;
+  const data=await api("/api/login-accounts/collection/login",{method:"POST",body:JSON.stringify({label:label.trim()})});
+  toast(data.message||"登录浏览器已启动");
+  startCollectionLoginPolling();
+}
+function collectionLoginLabel(status){
+  return({starting:"正在启动登录浏览器",waiting_login:"等待你在浏览器中登录",login_detected:"已检测到登录",saving_cookie:"正在保存 Cookie",completed:"登录完成",failed:"登录失败",timeout:"等待登录超时"})[status]||status;
+}
+function startCollectionLoginPolling(){
+  clearInterval(collectionLoginPoller);
+  const hint=$("#login-account-hint");
+  collectionLoginPoller=setInterval(async()=>{
+    try{
+      const data=await api("/api/login-accounts/collection/login/status");
+      if(hint)hint.textContent=collectionLoginLabel(data.status)+(data.account_label?` · ${data.account_label}`:"");
+      if(!data.terminal)return;
+      clearInterval(collectionLoginPoller);
+      if(data.activated){
+        toast("采集账号已保存并切换");
+        await loadLoginAccounts();loadCookieStatus();loadHealth();
+      }else{
+        toast(data.message||"采集账号登录未完成",true);
+      }
+    }catch(e){clearInterval(collectionLoginPoller);toast(e.message,true);}
+  },2000);
+}
+$("#collection-account-apply")?.addEventListener("click",()=>applyCollectionAccount().catch(e=>toast(e.message,true)));
+$("#publish-account-apply")?.addEventListener("click",()=>applyPublishAccount().catch(e=>toast(e.message,true)));
+$("#collection-account-add")?.addEventListener("click",()=>addCollectionAccount().catch(e=>toast(e.message,true)));
+loadLoginAccounts().catch(()=>{});
 // 在showView中添加signals视图的Cookie加载
 const _origShowView=showView;
 showView=function(name){
   _origShowView(name);
-  if(name==="signals")loadCookieStatus();
+  if(name==="signals"){loadCookieStatus();loadLoginAccounts().catch(()=>{});}
 };
 
 

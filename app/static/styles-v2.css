@@ -1587,3 +1587,9 @@ body .module-toolbar > div:first-child > span { font-size: 11px; }
 .review-row { display:flex; flex-direction:column; gap:2px; padding:8px 0; border-bottom:1px solid var(--line); font-size:12px; }
 .review-row small { color:var(--paper-faint); font-size:11px; }
 @media(max-width:980px){ .calendar-grid{grid-template-columns:1fr;} .metric-form{grid-template-columns:repeat(2,1fr);} .metric-grid{grid-template-columns:repeat(2,1fr);} }
+.login-account-pool { display:flex; flex-direction:column; gap:8px; padding:12px 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line); margin:10px 0; }
+.login-account-row { display:grid; grid-template-columns:72px minmax(0,1fr) auto; gap:8px; align-items:center; }
+.login-account-row label { font-size:11px; color:var(--paper-faint); }
+.login-account-row select { min-width:0; }
+.login-account-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.login-account-actions .form-hint { margin:0; font-size:10px; }

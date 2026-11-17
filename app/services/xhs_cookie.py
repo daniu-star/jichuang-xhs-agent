@@ -140,7 +140,17 @@ def save_cookie(cookies: str) -> dict[str, Any]:
     }
 
 
-def start_login_browser() -> dict[str, Any]:
+def _login_payload() -> dict[str, Any]:
+    try:
+        payload = json.loads(
+            (settings.xhs_cookie_login_dir / "payload.json").read_text(encoding="utf-8")
+        )
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def start_login_browser(label: str = "") -> dict[str, Any]:
     """启动Playwright登录浏览器"""
     if not importlib.util.find_spec("playwright"):
         raise RuntimeError("Playwright 尚未安装")
@@ -156,7 +166,10 @@ def start_login_browser() -> dict[str, Any]:
             pass
     # 创建运行目录和初始状态
     login_dir.mkdir(parents=True, exist_ok=True)
-    _atomic_json(login_dir / "payload.json", {"started_at": utc_now()})
+    _atomic_json(
+        login_dir / "payload.json",
+        {"started_at": utc_now(), "label": str(label or "").strip()[:80]},
+    )
     _atomic_json(
         login_dir / "status.json",
         {
@@ -185,6 +198,26 @@ def start_login_browser() -> dict[str, Any]:
     }
 
 
+def mark_login_account(account_key: str, label: str) -> None:
+    """把已保存的采集账号写回登录状态，避免轮询时重复创建快照。"""
+    login_dir = settings.xhs_cookie_login_dir
+    status_path = login_dir / "status.json"
+    state: dict[str, Any] = {}
+    if status_path.exists():
+        try:
+            state = json.loads(status_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            state = {}
+    state.update(
+        {
+            "account_key": str(account_key or "").strip(),
+            "account_label": str(label or "").strip()[:80],
+            "updated_at": utc_now(),
+        }
+    )
+    _atomic_json(status_path, state)
+
+
 def get_login_status() -> dict[str, Any]:
     """获取登录浏览器状态"""
     login_dir = settings.xhs_cookie_login_dir
@@ -207,6 +240,7 @@ def get_login_status() -> dict[str, Any]:
             "terminal": True,
             "cookie_saved": False,
         }
+    payload = _login_payload()
     status = state.get("status", "unknown")
     terminal = status in LOGIN_TERMINAL
     cookie_saved = status == "completed"
@@ -216,4 +250,6 @@ def get_login_status() -> dict[str, Any]:
         "updated_at": state.get("updated_at"),
         "terminal": terminal,
         "cookie_saved": cookie_saved,
+        "account_label": str(payload.get("label") or state.get("account_label") or ""),
+        "account_key": str(state.get("account_key") or ""),
     }

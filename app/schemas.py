@@ -392,3 +392,11 @@ class MetricManualInput(BaseModel):
 class CreatorCookieInput(BaseModel):
     cookie: str = Field(min_length=1, max_length=200_000)
     note: str = Field(default="", max_length=500)
+
+
+class LoginAccountInput(BaseModel):
+    key: str = Field(min_length=1, max_length=80)
+
+
+class LoginAccountCreateInput(BaseModel):
+    label: str = Field(min_length=1, max_length=80)

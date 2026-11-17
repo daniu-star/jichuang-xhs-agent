@@ -94,6 +94,8 @@ def _default_workspace() -> dict[str, Any]:
             "audience": "",
         },
         "current_account_id": "default",
+        "collection_account_key": "",
+        "default_publish_account_key": "",
         "providers": {kind: _empty_provider(kind) for kind in PROVIDER_KINDS},
     }
 
@@ -206,6 +208,8 @@ def public_workspace() -> dict[str, Any]:
     return {
         "account_style": data["account_style"],
         "current_account_id": str(data.get("current_account_id") or "default"),
+        "collection_account_key": str(data.get("collection_account_key") or ""),
+        "default_publish_account_key": str(data.get("default_publish_account_key") or ""),
         "providers": providers,
         "api_key_set": bool(unified_key),
         "api_key_valid": key_valid,
@@ -239,6 +243,11 @@ def update_workspace(payload: dict[str, Any]) -> dict[str, Any]:
     current_account_id = payload.get("current_account_id")
     if isinstance(current_account_id, str) and current_account_id.strip():
         data["current_account_id"] = current_account_id.strip()[:48]
+
+    for key in ("collection_account_key", "default_publish_account_key"):
+        value = payload.get(key)
+        if isinstance(value, str):
+            data[key] = value.strip()[:80]
 
     style = payload.get("account_style")
     if isinstance(style, dict):

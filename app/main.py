@@ -56,6 +56,8 @@ from app.schemas import (
     WebModelGenerateInput,
     WorkspaceUpdateInput,
     CreatorCookieInput,
+    LoginAccountInput,
+    LoginAccountCreateInput,
     ImageGenerateInput,
     ImageRegenerateInput,
     ImageQualityScoreInput,
@@ -88,6 +90,7 @@ from app.services import (
     preflight,
     usage_events,
     owner_accounts,
+    login_accounts,
     task_runs,
     text_overlay,
     topic_tasks,
@@ -331,6 +334,43 @@ def xhs_cookie_login():
 @app.get("/api/xhs/cookie/login/status")
 def xhs_cookie_login_status():
     return get_login_status()
+
+
+@app.get("/api/login-accounts")
+def login_accounts_list():
+    return login_accounts.list_pool()
+
+
+@app.put("/api/login-accounts/collection")
+def login_accounts_set_collection(payload: LoginAccountInput):
+    try:
+        return login_accounts.set_collection(payload.key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/login-accounts/publish")
+def login_accounts_set_publish(payload: LoginAccountInput):
+    try:
+        return login_accounts.set_default_publish(payload.key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/login-accounts/collection/login")
+def login_accounts_start_login(payload: LoginAccountCreateInput):
+    try:
+        return start_login_browser(payload.label)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/login-accounts/collection/login/status")
+def login_accounts_login_status():
+    try:
+        return login_accounts.finalize_collection_login()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/xhs/search")

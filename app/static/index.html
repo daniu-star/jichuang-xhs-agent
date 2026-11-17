@@ -131,6 +131,22 @@
             <button class="cookie-action-btn" id="btn-cookie-manual"><i>🔑</i><span>自主配置Cookie</span><small>粘贴浏览器Cookie值</small></button>
             <button class="cookie-action-btn" id="btn-cookie-login"><i>🤖</i><span>一键授予权限</span><small>Playwright自动登录获取</small></button>
           </div>
+          <div class="login-account-pool" id="login-account-pool">
+            <div class="login-account-row">
+              <label for="collection-account-select">采集账号</label>
+              <select id="collection-account-select"><option value="">默认采集 Cookie</option></select>
+              <button class="secondary-button compact" id="collection-account-apply">启用</button>
+            </div>
+            <div class="login-account-row">
+              <label for="publish-account-select">发布账号</label>
+              <select id="publish-account-select"><option value="">发布时再选择</option></select>
+              <button class="secondary-button compact" id="publish-account-apply">设为默认</button>
+            </div>
+            <div class="login-account-actions">
+              <button class="text-button" id="collection-account-add">＋ 新增采集账号</button>
+              <span class="form-hint" id="login-account-hint">采集与发布建议使用不同账号，仅做职责隔离。</span>
+            </div>
+          </div>
           <!-- 任务卡：自主配置Cookie -->
           <div class="cookie-task-card hidden" id="card-cookie-manual">
             <div class="cookie-task-card-header"><strong>自主配置Cookie</strong><button class="text-button cookie-task-close" data-close="card-cookie-manual">✕</button></div>

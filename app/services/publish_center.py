@@ -266,8 +266,10 @@ def workbench() -> dict[str, Any]:
     ]
     try:
         integrations.provider_config("llm")
-        copy_ready = bool(integrations.public_workspace().get("configured"))
+        workspace = integrations.public_workspace()
+        copy_ready = bool(workspace.get("configured"))
     except Exception:  # noqa: BLE001
+        workspace = {}
         copy_ready = False
     return {
         "channel": channel,
@@ -275,6 +277,9 @@ def workbench() -> dict[str, Any]:
         "quota": _quota_state(account_id),
         "jobs": jobs,
         "saved_accounts": publish_accounts.list_accounts(),
+        "default_publish_account_key": str(
+            workspace.get("default_publish_account_key") or ""
+        ),
         "active_session": active,
         "recent_sessions": recent,
         "copy": {
