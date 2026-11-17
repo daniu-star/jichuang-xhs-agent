@@ -13,7 +13,7 @@ from typing import Any, Iterator
 from app.config import settings
 
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 # 迁移必须幂等，且只能新增结构或补齐缺失列；不得删除历史数据。
 MIGRATIONS: tuple[tuple[int, str], ...] = (
@@ -43,6 +43,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (24, "v4_asset_sets"),
     (25, "v4_owner_accounts_tasks"),
     (26, "v4_image_quality"),
+    (27, "v4_phase4_m1"),
 )
 
 
@@ -967,6 +968,123 @@ def _migration_v4_image_quality(conn: sqlite3.Connection) -> None:
     _add_column(conn, "content_assets", "manual_score", "INTEGER NOT NULL DEFAULT 0")
 
 
+def _migration_v4_phase4_m1(conn: sqlite3.Connection) -> None:
+    """V4 阶段四 M1：内容日历、笔记指标快照与用量事件。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS content_calendar (
+            id TEXT PRIMARY KEY,
+            job_id INTEGER NOT NULL UNIQUE REFERENCES content_jobs(id) ON DELETE CASCADE,
+            account_id TEXT NOT NULL DEFAULT 'default',
+            planned_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'idea',
+            channel TEXT NOT NULL DEFAULT 'xiaohongshu',
+            note TEXT NOT NULL DEFAULT '',
+            reminded_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_content_calendar_account_time"
+        " ON content_calendar (account_id, planned_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_content_calendar_status"
+        " ON content_calendar (status, planned_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS note_metrics (
+            id TEXT PRIMARY KEY,
+            job_id INTEGER REFERENCES content_jobs(id) ON DELETE CASCADE,
+            publish_session_id TEXT NOT NULL,
+            note_url TEXT NOT NULL DEFAULT '',
+            captured_at TEXT NOT NULL,
+            window_hours INTEGER NOT NULL CHECK (window_hours IN (24, 72, 168)),
+            views INTEGER,
+            likes INTEGER,
+            collects INTEGER,
+            comments INTEGER,
+            shares INTEGER,
+            cover_asset_id INTEGER,
+            title TEXT NOT NULL DEFAULT '',
+            hook TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            raw_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (publish_session_id, window_hours)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_note_metrics_job"
+        " ON note_metrics (job_id, captured_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_note_metrics_captured"
+        " ON note_metrics (captured_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS usage_events (
+            id TEXT PRIMARY KEY,
+            job_id INTEGER REFERENCES content_jobs(id) ON DELETE SET NULL,
+            account_id TEXT NOT NULL DEFAULT '',
+            provider TEXT NOT NULL DEFAULT '',
+            model TEXT NOT NULL DEFAULT '',
+            operation TEXT NOT NULL DEFAULT '',
+            images INTEGER NOT NULL DEFAULT 0,
+            tokens_in INTEGER NOT NULL DEFAULT 0,
+            tokens_out INTEGER NOT NULL DEFAULT 0,
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            retry INTEGER NOT NULL DEFAULT 0,
+            cost_micros INTEGER,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_usage_events_account_time"
+        " ON usage_events (account_id, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_usage_events_job"
+        " ON usage_events (job_id, created_at)"
+    )
+    # 历史发布结果回填为指标快照；只补缺失的 (session, window)，不覆盖人工修正。
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO note_metrics
+            (id, job_id, publish_session_id, note_url, captured_at, window_hours,
+             views, likes, collects, comments, shares, cover_asset_id, title, hook,
+             source, raw_json, created_at, updated_at)
+        SELECT
+            'nm-' || o.publish_session_id || '-' || o.window_hours,
+            o.content_job_id,
+            o.publish_session_id,
+            COALESCE(s.platform_url, ''),
+            COALESCE(o.collected_at, ''),
+            o.window_hours,
+            o.views, o.likes, o.saves, o.comments, o.shares,
+            (SELECT a.id FROM content_assets a
+              WHERE a.job_id = o.content_job_id AND a.selected = 1 AND a.is_cover = 1
+              ORDER BY a.position, a.id LIMIT 1),
+            COALESCE(j.selected_title, ''),
+            COALESCE(j.selected_hook, ''),
+            'backfill:' || COALESCE(o.metrics_source, 'unknown'),
+            '{}',
+            COALESCE(o.collected_at, ''),
+            COALESCE(o.collected_at, '')
+        FROM publish_outcomes o
+        LEFT JOIN publish_sessions s ON s.id = o.publish_session_id
+        LEFT JOIN content_jobs j ON j.id = o.content_job_id
+        """
+    )
+
+
 def _migration_v4_owner_accounts_tasks(conn: sqlite3.Connection) -> None:
     """V4 阶段二：运营者账号、持久任务、安全审计。
 
@@ -1093,6 +1211,7 @@ _MIGRATION_HANDLERS = {
     24: _migration_v4_asset_sets,
     25: _migration_v4_owner_accounts_tasks,
     26: _migration_v4_image_quality,
+    27: _migration_v4_phase4_m1,
 }
 
 
@@ -1426,6 +1545,9 @@ REQUIRED_TABLES: tuple[str, ...] = (
     "account_profiles",
     "task_runs",
     "security_events",
+    "content_calendar",
+    "note_metrics",
+    "usage_events",
 )
 
 
