@@ -17,7 +17,7 @@ from app.services import image_direction, visual_summary
 from app.services.agent import account_context, get_job
 
 CACHE_STEP = "image_set"
-PLAN_VERSION = 4
+PLAN_VERSION = 6
 MAX_COUNT = 9
 MIN_COUNT = 1
 
@@ -46,12 +46,12 @@ ROLE_TEXTS = {
 }
 
 ROLE_SHOTS = {
-    "cover": "封面镜头：人物和中景环境都要出现，第一眼能看懂主题；用手机屏幕内前后对比或并排双图直接交代修前/修后，不要只拍一张换表情的单人自拍。",
+    "cover": "封面镜头：一位年轻女生在真实室内环境里，把手机举到胸前，手机屏幕占画面约三分之一，屏幕内是同一张脸左右并排的修前/修后对比（左边素颜、有水肿和痘印，右边精致但仍有皮肤纹理）；人物半侧脸，不盯镜头，手指自然握住手机，屏幕有玻璃反光；不要单张自拍、不要海报拼贴。",
     "result": "结果镜头：人物侧身或低头看成片，不看镜头，旁边有相纸/画框/电脑屏幕展示成品；不要正面自拍、不要普通证件照。",
     "detail": "细节镜头：极近特写皮肤纹理或毛孔，画面只出现局部脸颊/鼻翼/下颌，不出现完整眼睛和睫毛，不要美妆试色。",
-    "detail2": "细节镜头：极近特写面部局部（鼻翼、痘印、肤色或毛孔），不要拍耳朵、颈侧或发丝为主，画面中不要出现手机屏幕、不要修图界面，不出现完整脸部。",
+    "detail2": "细节镜头：85mm 微距，拍面颊和下颌局部；皮肤是修后状态，毛孔细但保留真实纹理，有轻微油光；画面边缘有一台虚化的手机，屏幕上显示同一张脸的原图；不出现完整眼睛、耳朵、颈侧或发丝；不要左右拼接、不要对比分界线、不要海报排版。",
     "detail3": "细节镜头：拍手机屏幕边缘或修图软件界面局部，屏幕内可以有人脸，但画面本体不出现完整人物脸；不要眼妆、睫毛膏、化妆刷、美妆镜。",
-    "process": "过程镜头：手部正在操作手机/修图工具/材料的瞬间，能看出动作步骤，不是摆拍肖像；桌面和背景保持干净，不要报纸、杂志、屏幕可读文字或伪文字。",
+    "process": "过程镜头：从人物肩后俯拍，右手拇指在手机屏幕上拖动修图 App 的滑杆；手机斜放在桌面，屏幕内容轻微虚化，只能看到柔和的界面光斑和一条滑杆，不需要清晰可读的步骤文字；焦点在拇指、手机边框和桌面上；桌面只有手机、水杯和一支笔，背景是模糊的室内；手机有真实玻璃反光和边框；不要聊天/订单/收益类 UI、不要报纸杂志。",
     "compare": "对比镜头：同一人物、同一机位、同一光线下的修前/修后并排或上下对比，优先半脸、侧脸或局部，避免典型正面自拍左右拼图；左右人物姿势、机位和光线必须完全一致，差异只来自文案描述的修图效果。",
     "checklist": "清单镜头：桌面俯拍平铺，用 3-5 个物件或手写卡片形成阅读顺序，不要出现密集小字。",
     "cta": "收尾镜头：大远景或环境空镜，人物不超过画面三分之一、最好背对或侧对镜头，大面积留白；不要回眸看镜头。",
@@ -149,6 +149,8 @@ def _style_bible(
         visual_notes = _clean(visual_summary.prompt_context(), 700)
     except Exception:  # noqa: BLE001
         visual_notes = ""
+    if requested.startswith("实拍") or requested in {"真实摄影", "写实摄影"}:
+        visual_notes = "实拍质感：自然光、真实皮肤纹理、生活化场景。"
     # 旧批次可能混入动漫/AIGC 封面；这些词不能进入任何配图 prompt。
     chunks = [
         chunk.strip()
@@ -188,13 +190,15 @@ def _style_bible(
 def _role_subject(role: str, title: str, base_subject: str) -> str:
     subject = base_subject or f"标题「{title or '当前笔记'}」指向的核心对象"
     if role == "cover":
-        return f"封面主视觉：{subject}，第一眼就能看出这篇笔记在讲什么"
+        return "封面主视觉：一位年轻女生在真实室内举着手机，手机屏幕里是同一张脸左右并排的修前/修后对比"
     if role == "result":
         return f"结果/成品：{subject} 在文案描述的真实使用后的状态"
-    if role in {"detail", "detail2", "detail3"}:
+    if role == "detail2":
+        return "面颊和下颌的极近局部，修后皮肤仍保留毛孔纹理；画面边缘有虚化手机显示同一张脸原图"
+    if role in {"detail", "detail3"}:
         return f"关键细节特写：{subject} 的材质、局部动作或前后差异细节"
     if role == "process":
-        return f"真实操作过程：{subject} 正在被处理/使用的中间步骤"
+        return "肩后俯拍，一只手在手机修图 App 上拖动滑杆；手机斜放桌面，屏幕内容轻微虚化"
     if role == "compare":
         return f"同一对象的前后对比：{subject} 在文案描述的真实差异，不夸张、不伪造"
     if role == "checklist":
@@ -224,7 +228,7 @@ def _role_composition(role: str, base: str) -> str:
     if role.startswith("detail"):
         return "极近特写，只拍局部，背景明显虚化，不出现完整脸部"
     if role == "process":
-        return "中近景，手部动作在画面中心，步骤关系清楚"
+        return "肩后俯视中近景，焦点落在拇指、手机边框与桌面，屏幕内容轻微虚化"
     if role == "compare":
         return "同机位左右/上下对比，比例一致，不做夸张变形"
     if role == "checklist":
@@ -265,9 +269,11 @@ def _base_negative(role: str) -> list[str]:
     if role == "detail":
         negative.extend(["完整眼睛", "睫毛膏", "眼妆", "美妆试色", "化妆刷", "美妆镜"])
     if role == "detail2":
-        negative.extend(["手机屏幕", "修图界面", "完整人脸"])
+        negative.extend(["修图界面", "完整人脸", "左右拼接", "对比分界线", "海报排版"])
     if role == "detail3":
         negative.extend(["眼妆", "睫毛膏", "化妆刷", "美妆镜", "完整人脸", "自拍"])
+    if role == "process":
+        negative.extend(["清晰可读界面文字", "聊天界面", "订单界面", "收益界面", "报纸", "杂志", "虚构 UI"])
     if role == "result":
         negative.extend(["正面自拍", "看镜头", "证件照", "普通写真"])
     if role == "cta":
