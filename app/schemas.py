@@ -360,6 +360,35 @@ class VisualDirectionInput(BaseModel):
     refresh: bool = False
 
 
+class CalendarCreateInput(BaseModel):
+    job_id: int
+    planned_at: str = Field(min_length=10, max_length=40)
+    status: str = Field(default="idea", max_length=20)
+    channel: str = Field(default="xiaohongshu", max_length=40)
+    note: str = Field(default="", max_length=1000)
+
+
+class CalendarUpdateInput(BaseModel):
+    planned_at: Optional[str] = Field(default=None, max_length=40)
+    status: Optional[str] = Field(default=None, max_length=20)
+    channel: Optional[str] = Field(default=None, max_length=40)
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class MetricCaptureInput(BaseModel):
+    window_hours: int = Field(default=24)
+    session_id: str = Field(default="", max_length=80)
+    note_url: str = Field(default="", max_length=2000)
+    cover_asset_id: Optional[int] = None
+
+
+class MetricManualInput(BaseModel):
+    window_hours: int = Field(default=24)
+    values: dict[str, int] = Field(default_factory=dict)
+    note_url: str = Field(default="", max_length=2000)
+    cover_asset_id: Optional[int] = None
+
+
 class CreatorCookieInput(BaseModel):
     cookie: str = Field(min_length=1, max_length=200_000)
     note: str = Field(default="", max_length=500)

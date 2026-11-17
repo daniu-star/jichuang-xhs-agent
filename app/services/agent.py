@@ -733,7 +733,7 @@ def generate_topics(
                     "account_id": account_id,
                 }
             )
-    _report_progress(progress, 92, "正在做四维潜质初评并排序")
+    _report_progress(progress, 92, "正在做规则初评并排序")
     for item in created:
         analysis = store_analysis(
             "topic",

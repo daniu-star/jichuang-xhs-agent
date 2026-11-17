@@ -57,6 +57,7 @@
         <p class="nav-group">分发与复盘</p>
         <button class="nav-item" data-view="publish"><svg class="ui-icon"><use href="#i-send"></use></svg><span>发布中心</span><em id="publish-nav-state"></em></button>
         <button class="nav-item" data-view="ops"><svg class="ui-icon"><use href="#i-chart"></use></svg><span>运营日报</span></button>
+<button class="nav-item" data-view="calendar"><svg class="ui-icon"><use href="#i-clock"></use></svg><span>内容日历</span><em id="calendar-nav-state"></em></button>
         <button class="nav-item" data-view="risk"><svg class="ui-icon"><use href="#i-shield"></use></svg><span>风险与异常</span></button>
         <p class="nav-group">资料与设置</p>
         <button class="nav-item" data-view="accounts"><svg class="ui-icon"><use href="#i-users"></use></svg><span>目标账号</span></button>
@@ -178,10 +179,10 @@
             <label><span>排序指标</span>
               <select id="signal-sort">
                 <option value="latest">最近入库</option>
-                <option value="save_potential">收藏率潜质最高</option>
-                <option value="like_potential">点赞率潜质最高</option>
-                <option value="comment_potential">有效评论率潜质最高</option>
-                <option value="share_potential">转发率潜质最高</option>
+                <option value="save_potential">收藏率排序分最高</option>
+                <option value="like_potential">点赞率排序分最高</option>
+                <option value="comment_potential">有效评论率排序分最高</option>
+                <option value="share_potential">转发率排序分最高</option>
                 <option value="quality">内容质量最高</option>
                 <option value="risk_low">风险最低</option>
               </select>
@@ -197,14 +198,14 @@
             </label>
           </div>
         </div>
-        <div class="analysis-notice" role="note"><strong>当前状态：规则基线·未校准</strong><span>潜质分用于同队列排序；预估区间不是效果承诺。视觉、视频或曝光数据缺失时，置信度会自动降低。</span></div>
+        <div class="analysis-notice" role="note"><strong>当前状态：规则初评·未校准</strong><span>排序分用于同队列排序；预估区间不是效果承诺。视觉、视频或曝光数据缺失时，置信度会自动降低。</span></div>
         <details class="metric-help">
-          <summary>这些潜质分数怎么读？</summary>
+          <summary>这些排序分怎么读？</summary>
           <div class="metric-help-grid">
-            <div><b>点赞潜质</b><p>内容让人愿意点赞的相对得分，不是点赞量，也不是点赞概率。</p></div>
-            <div><b>收藏潜质</b><p>内容值得保存复用的相对得分，清单、步骤和判断标准通常更高。</p></div>
-            <div><b>有效评论潜质</b><p>引发有信息量评论的相对得分，不是评论总数；短评、表情不计入“有效”。</p></div>
-            <div><b>转发潜质</b><p>内容被转给具体对象的相对得分，主要看对象感和关系用途。</p></div>
+            <div><b>点赞排序分</b><p>内容让人愿意点赞的相对得分，不是点赞量，也不是点赞概率。</p></div>
+            <div><b>收藏排序分</b><p>内容值得保存复用的相对得分，清单、步骤和判断标准通常更高。</p></div>
+            <div><b>有效评论排序分</b><p>引发有信息量评论的相对得分，不是评论总数；短评、表情不计入“有效”。</p></div>
+            <div><b>转发排序分</b><p>内容被转给具体对象的相对得分，主要看对象感和关系用途。</p></div>
           </div>
           <p class="muted">分数 0–100 只在本地同平台、同形式、已分析信号中比较；“基线预估”是规则模型估算的互动率，区间表示不确定性；“队列前 X%”不是全平台排名。当前为冷启动未校准基线，不能当成平台流量承诺。</p>
         </details>
@@ -310,7 +311,7 @@
               <summary>写作诊断与网页 AI（可选）</summary>
               <section class="prediction-console" aria-live="polite">
                 <header>
-                  <div><span>四维潜质</span><strong id="prediction-headline">正在分析当前草稿</strong></div>
+                  <div><span>规则初评（排序分）</span><strong id="prediction-headline">正在分析当前草稿</strong></div>
                   <div class="prediction-confidence"><span>预测置信度</span><b id="prediction-confidence">—</b></div>
                 </header>
                 <div class="potential-grid" id="factory-potential-grid"></div>
@@ -594,10 +595,10 @@
           <div class="command-bar slim"><span>◇</span><input id="topic-focus" placeholder="可选：指定本轮主题；留空则使用经营简报"></div>
           <label><span>本轮优先指标</span>
             <select id="topic-target">
-              <option value="save_rate">优先提升收藏潜质</option>
-              <option value="like_rate">优先提升点赞潜质</option>
-              <option value="valid_comment_rate">优先提升有效评论潜质</option>
-              <option value="share_rate">优先提升转发潜质</option>
+              <option value="save_rate">优先提升收藏排序分</option>
+              <option value="like_rate">优先提升点赞排序分</option>
+              <option value="valid_comment_rate">优先提升有效评论排序分</option>
+              <option value="share_rate">优先提升转发排序分</option>
             </select>
           </label>
         </div>
@@ -740,6 +741,69 @@
         <div class="result-list" id="capability-health"></div>
       </section>
 
+      <section class="workspace-module" id="view-calendar">
+        <div class="module-toolbar">
+          <div><span>运营节奏</span><h2>内容日历与发布提醒</h2><p>这里只排期、提醒和看数据，不会自动点发布。计划时间按本机时区显示，后端统一存 UTC。</p></div>
+          <div class="filter-controls">
+            <button class="secondary-button" id="calendar-view-week">本周</button>
+            <button class="secondary-button" id="calendar-view-month">本月</button>
+            <button class="secondary-button" id="calendar-refresh">刷新</button>
+          </div>
+        </div>
+        <div class="calendar-grid">
+          <article class="panel calendar-main">
+            <header><div><span>计划表</span><h3>本周安排</h3></div><span class="muted" id="calendar-range">—</span></header>
+            <div id="calendar-reminders" class="calendar-reminders"></div>
+            <div id="calendar-list" class="calendar-list"></div>
+          </article>
+          <article class="panel calendar-side">
+            <header><div><span>排期</span><h3>从已生成内容加入</h3></div></header>
+            <label><span>内容任务</span><select id="calendar-job"></select></label>
+            <label><span>计划时间</span><input id="calendar-planned-at" type="datetime-local"></label>
+            <label><span>备注</span><input id="calendar-note" placeholder="例如：先发对比图，晚 8 点"></label>
+            <button class="primary-button" id="calendar-create">加入日历</button>
+            <p class="form-hint" id="calendar-message">一个内容任务只占一个计划位；到点只提醒，不自动发布。</p>
+            <button class="text-button" id="calendar-enable-notify">开启浏览器提醒</button>
+          </article>
+        </div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>指标</span><h3>笔记数据快照</h3></div>
+              <div class="inline-controls"><select id="metrics-job"></select><button class="secondary-button" id="metrics-refresh">查看</button></div>
+            </header>
+            <div class="result-list" id="metrics-list"></div>
+            <div class="metric-form" id="metrics-form">
+              <label><span>窗口</span><select id="metrics-window"><option value="24">24 小时</option><option value="72">72 小时</option><option value="168">7 天</option></select></label>
+              <label><span>观看</span><input id="metrics-views" type="number" min="0" placeholder="0"></label>
+              <label><span>点赞</span><input id="metrics-likes" type="number" min="0" placeholder="0"></label>
+              <label><span>收藏</span><input id="metrics-collects" type="number" min="0" placeholder="0"></label>
+              <label><span>评论</span><input id="metrics-comments" type="number" min="0" placeholder="0"></label>
+              <label><span>转发</span><input id="metrics-shares" type="number" min="0" placeholder="0"></label>
+              <button class="secondary-button" id="metrics-save">保存人工快照</button>
+            </div>
+          </article>
+          <article class="panel">
+            <header><div><span>发布前</span><h3>单篇检查单</h3></div><button class="secondary-button" id="preflight-refresh">检查当前内容</button></header>
+            <div class="result-list" id="preflight-list"></div>
+          </article>
+        </div>
+        <div class="two-column">
+          <article class="panel">
+            <header><div><span>复盘</span><h3>封面/标题/钩子对比</h3></div>
+              <select id="review-window"><option value="168">近 7 天</option><option value="72">近 3 天</option><option value="24">近 24 小时</option></select>
+            </header>
+            <div class="result-list" id="review-list"></div>
+          </article>
+          <article class="panel">
+            <header><div><span>成本</span><h3>调用用量</h3></div>
+              <select id="usage-days"><option value="1">今天</option><option value="7">近 7 天</option><option value="30" selected>近 30 天</option></select>
+            </header>
+            <div class="metric-grid" id="usage-summary"></div>
+            <div class="result-list" id="usage-detail"></div>
+          </article>
+        </div>
+      </section>
+
       <section class="workspace-module" id="view-risk">
         <div class="module-toolbar">
           <div><span>风险与异常</span><h2>风险与异常状态</h2><p>限频、熔断、异常页面与人工接管都记录在案；这里只陈述事实与处置动作。</p></div>
@@ -834,6 +898,7 @@
   <script src="/static/ui.js?v=20261106-v5"></script>
   <script src="/static/app.js?v=20261106-v5"></script>
   <script src="/static/app-ops.js?v=20261106-v5"></script>
+  <script src="/static/app-calendar.js?v=20261117-v1"></script>
 </body>
 </html>
 

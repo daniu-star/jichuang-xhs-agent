@@ -15,12 +15,14 @@ import logging
 import mimetypes
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterable
 
 from app.config import settings
+from app.services import secret_store
 
 LOGGER = logging.getLogger(__name__)
 
@@ -136,6 +138,11 @@ def load_workspace() -> dict[str, Any]:
         except (OSError, ValueError):
             # 配置损坏时保持默认值；调用方会看到 configured=false，不会猜测密钥。
             pass
+    data["api_key"] = secret_store.unprotect(str(data.get("api_key") or ""))
+    for kind in PROVIDER_KINDS:
+        provider = data.get("providers", {}).get(kind)
+        if isinstance(provider, dict):
+            provider["api_key"] = secret_store.unprotect(str(provider.get("api_key") or ""))
     unified_key = _workspace_key(data)
     for kind in PROVIDER_KINDS:
         provider = data["providers"][kind]
@@ -151,9 +158,16 @@ def load_workspace() -> dict[str, Any]:
 
 def _write_workspace(data: dict[str, Any]) -> None:
     WORKSPACE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    stored = json.loads(json.dumps(data, ensure_ascii=False))
+    if stored.get("api_key"):
+        stored["api_key"] = secret_store.protect(str(stored["api_key"]))
+    for kind in PROVIDER_KINDS:
+        provider = stored.get("providers", {}).get(kind)
+        if isinstance(provider, dict) and provider.get("api_key"):
+            provider["api_key"] = secret_store.protect(str(provider["api_key"]))
     temp = WORKSPACE_FILE.with_suffix(".json.tmp")
     temp.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps(stored, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     try:
         os.chmod(temp, 0o600)
@@ -343,6 +357,37 @@ def _extract_chat_text(data: dict[str, Any]) -> str:
     return str(content or "").strip()
 
 
+def _record_usage(
+    operation: str,
+    *,
+    provider: str = "360",
+    model: str = "",
+    job_id: int | None = None,
+    images: int = 0,
+    tokens_in: int = 0,
+    tokens_out: int = 0,
+    latency_ms: int = 0,
+    retry: int = 0,
+) -> None:
+    """把一次外部调用写入用量台账；台账失败不能影响主流程。"""
+    try:
+        from app.services import usage_events
+
+        usage_events.record(
+            provider,
+            model,
+            operation,
+            job_id=job_id,
+            images=images,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            latency_ms=latency_ms,
+            retry=retry,
+        )
+    except Exception:  # pragma: no cover - 台账只做旁路观测
+        LOGGER.debug("写入 usage_events 失败", exc_info=True)
+
+
 def chat_json(
     kind: str,
     messages: list[dict[str, Any]],
@@ -350,9 +395,12 @@ def chat_json(
     temperature: float = 0.4,
     timeout: int = DEFAULT_TIMEOUT,
     model: str | None = None,
+    job_id: int | None = None,
+    operation: str = "",
 ) -> dict[str, Any]:
     provider = provider_config(kind)
     actual_model = (model or "").strip() or provider["model"]
+    started = time.perf_counter()
     data = _post_json(
         _chat_url(provider),
         {
@@ -366,7 +414,18 @@ def chat_json(
     text = _extract_chat_text(data)
     if not text:
         raise IntegrationError("模型返回了空内容")
-    return {"text": text, "raw_usage": data.get("usage") or {}, "model": actual_model}
+    usage = data.get("usage") or {}
+    tokens_in = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+    tokens_out = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+    _record_usage(
+        operation or f"chat:{kind}",
+        model=actual_model,
+        job_id=job_id,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return {"text": text, "raw_usage": usage, "model": actual_model}
 
 
 def _image_model_chain(primary: str) -> list[str]:
@@ -397,7 +456,10 @@ def generate_images(
     last_error: IntegrationError | None = None
     data: dict[str, Any] | None = None
     used_model = ""
+    started = time.perf_counter()
+    attempts = 0
     for model in models:
+        attempts += 1
         try:
             data = _post_json(
                 _images_url(provider),
@@ -465,6 +527,14 @@ def generate_images(
         )
     if not saved:
         raise IntegrationError("图片服务返回成功，但没有可保存的图片数据")
+    _record_usage(
+        "image",
+        model=used_model,
+        job_id=job_id,
+        images=len(saved),
+        latency_ms=int((time.perf_counter() - started) * 1000),
+        retry=max(0, attempts - 1),
+    )
     return saved
 
 

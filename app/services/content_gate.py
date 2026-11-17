@@ -142,6 +142,7 @@ def _asset_files(content_job_id: int) -> list[Path]:
         for path in asset_dir.iterdir()
         if path.is_file()
         and path.name not in selected_names
+        and not path.name.lower().endswith(".ai.json")
         and path.suffix.lower() not in IMAGE_EXTS
     )
     return selected + extras

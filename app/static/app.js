@@ -51,7 +51,7 @@ function renderPotentialCells(prediction,compact=false){
     const item=prediction.predictions[key];
     const dominant=prediction.dominant_potential===key;
     return `<div class="${compact?"potential-chip":"potential-card"}${dominant?" is-dominant":""}">
-      <span>${labels[0]}潜质</span><b>${Math.round(item.potential_score*100)}</b>
+      <span>${labels[0]}排序分</span><b>${Math.round(item.potential_score*100)}</b>
       <small>${compact?`基线预估 ${percent(item.expected)}`:`基线预估 ${percent(item.expected)} · ${percent(item.low)}—${percent(item.high)}`}</small>
       ${compact?"":`<em>${item.cohort_percentile==null?"队列样本不足":`队列前 ${Math.max(1,Math.round((1-item.cohort_percentile)*100))}%`}</em>`}
     </div>`;
@@ -80,6 +80,7 @@ function signalCountsHtml(metrics){
 const pageMeta = {
   signals:["采集","信号采集"],trends:["选题","选题工作台"],
   factory:["生产","内容工厂"],publish:["发布","发布中心"],
+  calendar:["运营","内容日历"],
   ops:["复盘","运营日报"],risk:["复盘","风险与异常"],
   accounts:["资料","目标账号"],knowledge:["资料","知识中心"],
   profile:["设置","经营简报"]
@@ -98,6 +99,7 @@ function showView(name){
   if(name==="signals")loadCollectionRuns();
   if(name==="trends"){loadTopics();loadPlanner();}
   if(name==="factory"){loadJobs();loadVisualLearning();} if(name==="publish")loadPublishCenter();
+  if(name==="calendar"&&window.loadCalendarView)loadCalendarView();
   if(name==="ops")loadCreatorStatus(false);
   document.dispatchEvent(new CustomEvent("jicreate:view",{detail:{name}}));
 }
@@ -342,7 +344,7 @@ async function loadSignals(){
           ${x.url?`<a href="${escapeAttr(x.url)}" target="_blank" rel="noreferrer">查看原始来源 ↗</a>`:""}
         </div>
         <div class="signal-analysis">
-          <header><strong>${p?`${p.dominant_potential_label}潜质最高`:"等待分析"}</strong><span>${p?`置信度 ${percent(p.prediction_confidence,0)}`:"—"}</span></header>
+          <header><strong>${p?`${p.dominant_potential_label}排序分最高`:"等待分析"}</strong><span>${p?`置信度 ${percent(p.prediction_confidence,0)}`:"—"}</span></header>
           ${signalCountsHtml(x.metrics)}
           <div class="potential-row">${renderPotentialCells(p,true)}</div>
           <div class="signal-analysis-footer"><span>${p?`质量 ${Math.round(p.quality_score*100)} · 风险 ${p.risk_level}`:"尚无预测"}</span><span class="${quality==="缺少曝光分母"?"warning":""}">${quality}</span></div>
@@ -663,7 +665,7 @@ async function loadJobs(){try{const jobs=await api("/api/jobs");const kept=curre
 function renderJob(job){if(currentJob&&Number(currentJob.id)!==Number(job.id)){jobDraftPollToken+=1;currentImageSetPlan=null;renderImageSetPlan(null);}const vr=$("#vision-result");if(vr){vr.hidden=true;vr.innerHTML="";}$("#job-draft-progress")?.classList.add("hidden");selectedCoverUrl="";selectedAssetName="";$("#job-empty").classList.add("hidden");$("#job-editor").classList.remove("hidden");$("#job-id").textContent=`任务 #${job.id}`;$("#job-topic").textContent=job.topic_title;$("#job-title").value=job.selected_title;$("#job-hook").value=job.selected_hook;$("#job-body").value=job.body;renderFactoryPrediction(job.prediction);schedulePrediction();renderPreview();loadFactoryImages();}
 function renderFactoryPrediction(prediction){
   if(!prediction)return;
-  $("#prediction-headline").textContent=`当前更偏向${prediction.dominant_potential_label}潜质`;
+  $("#prediction-headline").textContent=`当前更偏向${prediction.dominant_potential_label}排序分`;
   $("#prediction-confidence").textContent=percent(prediction.prediction_confidence,0);
   $("#factory-potential-grid").innerHTML=renderPotentialCells(prediction,false);
   $("#prediction-strengths").innerHTML=(prediction.top_positive_features||[]).map(x=>`<li>${escapeHtml(x.label)}</li>`).join("")||"<li>暂无稳定优势</li>";
@@ -688,7 +690,7 @@ async function refreshPrediction(){
   }catch(e){if(requestId===predictionRequestId)$("#prediction-headline").textContent="预测暂时不可用";}
 }
 ["#job-title","#job-hook","#job-body"].forEach(selector=>$(selector).addEventListener("input",schedulePrediction));
-$("#save-job").addEventListener("click",async()=>{if(!currentJob)return;try{currentJob=await api(`/api/jobs/${currentJob.id}`,{method:"PATCH",body:JSON.stringify({selected_title:$("#job-title").value,selected_hook:$("#job-hook").value,body:$("#job-body").value,status:"drafting"})});renderFactoryPrediction(currentJob.prediction);toast("已保存新版本并更新潜质预测");}catch(e){toast(e.message,true);}});
+$("#save-job").addEventListener("click",async()=>{if(!currentJob)return;try{currentJob=await api(`/api/jobs/${currentJob.id}`,{method:"PATCH",body:JSON.stringify({selected_title:$("#job-title").value,selected_hook:$("#job-hook").value,body:$("#job-body").value,status:"drafting"})});renderFactoryPrediction(currentJob.prediction);toast("已保存新版本并更新规则初评");}catch(e){toast(e.message,true);}});
 $("#go-publish-center")?.addEventListener("click",async()=>{
   if(!currentJob)return toast("请先创建或选择一篇内容",true);
   const id=currentJob.id;

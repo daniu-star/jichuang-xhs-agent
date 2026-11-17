@@ -22,6 +22,13 @@ def record(
     retry: int = 0,
     cost_micros: int | None = None,
 ) -> dict[str, Any]:
+    if not account_id and job_id is not None:
+        with connect() as conn:
+            job = conn.execute(
+                "SELECT account_id FROM content_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+        if job:
+            account_id = str(job["account_id"] or "")
     account_id = account_id or owner_accounts.current_account_id()
     event_id = f"use-{uuid.uuid4().hex[:16]}"
     with connect() as conn:

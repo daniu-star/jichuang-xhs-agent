@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,7 +75,10 @@ def test_workspace_masks_api_key_and_persists_style(local_client):
     assert body["providers"]["image"]["api_key_hint"].endswith("5678")
     assert "sk-secret-12345678" not in json.dumps(body, ensure_ascii=False)
     stored = json.loads(integrations.WORKSPACE_FILE.read_text(encoding="utf-8"))
-    assert stored["providers"]["image"]["api_key"] == "sk-secret-12345678"
+    if os.name == "nt":
+        assert stored["providers"]["image"]["api_key"].startswith("dpapi:")
+        assert "sk-secret-12345678" not in stored["providers"]["image"]["api_key"]
+    assert integrations.load_workspace()["providers"]["image"]["api_key"] == "sk-secret-12345678"
 
 
 def test_single_360_key_configures_all_three_models(local_client):

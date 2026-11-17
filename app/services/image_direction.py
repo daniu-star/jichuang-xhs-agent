@@ -273,6 +273,8 @@ def _llm_brief(job: dict[str, Any], summary: dict[str, Any], fallback: dict[str,
         temperature=0.35,
         timeout=DIRECTION_TIMEOUT,
         model=DIRECTION_MODEL,
+        job_id=int(job["id"]) if job.get("id") is not None else None,
+        operation="image_direction",
     )
     text = str(result.get("text") or "").strip()
     if not text:

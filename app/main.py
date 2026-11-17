@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 import hashlib
 import io
@@ -62,6 +63,10 @@ from app.schemas import (
     AssetOrderInput,
     AssetLabelInput,
     VisualDirectionInput,
+    CalendarCreateInput,
+    CalendarUpdateInput,
+    MetricCaptureInput,
+    MetricManualInput,
     XhsCookieInput,
     XhsCollectInput,
     XhsSearchInput,
@@ -77,6 +82,11 @@ from app.services import (
     image_quality,
     image_set,
     job_drafts,
+    content_calendar,
+    note_metrics,
+    note_review,
+    preflight,
+    usage_events,
     owner_accounts,
     task_runs,
     text_overlay,
@@ -775,7 +785,7 @@ def engagement_preview(payload: EngagementPreviewInput):
     try:
         return analyze(payload.model_dump(), payload.stage)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"潜质分析失败：{exc}") from exc
+        raise HTTPException(status_code=500, detail=f"规则初评失败：{exc}") from exc
 
 
 @app.get("/api/owner-accounts")
@@ -924,6 +934,166 @@ def jobs_update(job_id: int, payload: JobUpdateInput):
     _owned_job(job_id)
     try:
         return update_job(job_id, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _calendar_now() -> str:
+    return datetime.now().astimezone().isoformat()
+
+
+@app.get("/api/calendar")
+def calendar_range(start: str, end: str):
+    try:
+        return content_calendar.list_range(
+            start, end, account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/calendar/week")
+def calendar_week(anchor: str = ""):
+    try:
+        return content_calendar.list_week(
+            anchor or _calendar_now(), account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/calendar/month")
+def calendar_month(anchor: str = ""):
+    try:
+        return content_calendar.list_month(
+            anchor or _calendar_now(), account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/calendar/due")
+def calendar_due(now: str = ""):
+    try:
+        return content_calendar.due_reminders(
+            now=now or None, account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/calendar")
+def calendar_create(payload: CalendarCreateInput):
+    try:
+        return content_calendar.create(
+            payload.job_id,
+            account_id=owner_accounts.current_account_id(),
+            planned_at=payload.planned_at,
+            status=payload.status,
+            channel=payload.channel,
+            note=payload.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/calendar/{calendar_id}")
+def calendar_update(calendar_id: str, payload: CalendarUpdateInput):
+    try:
+        return content_calendar.update(
+            calendar_id,
+            account_id=owner_accounts.current_account_id(),
+            **payload.model_dump(exclude_unset=True),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/calendar/{calendar_id}")
+def calendar_delete(calendar_id: str):
+    try:
+        content_calendar.delete(
+            calendar_id, account_id=owner_accounts.current_account_id()
+        )
+        return {"deleted": True}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/calendar/{calendar_id}/remind")
+def calendar_remind(calendar_id: str):
+    try:
+        return content_calendar.mark_reminded(
+            calendar_id, account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}/metrics")
+def job_metrics(job_id: int):
+    try:
+        return note_metrics.list_for_job(
+            job_id, account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/metrics/capture")
+def job_metrics_capture(job_id: int, payload: MetricCaptureInput):
+    try:
+        return note_metrics.capture(
+            job_id,
+            account_id=owner_accounts.current_account_id(),
+            window_hours=payload.window_hours,
+            session_id=payload.session_id,
+            note_url=payload.note_url,
+            cover_asset_id=payload.cover_asset_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/metrics/manual")
+def job_metrics_manual(job_id: int, payload: MetricManualInput):
+    try:
+        return note_metrics.manual(
+            job_id,
+            account_id=owner_accounts.current_account_id(),
+            window_hours=payload.window_hours,
+            values=payload.values,
+            note_url=payload.note_url,
+            cover_asset_id=payload.cover_asset_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}/preflight")
+def job_preflight(job_id: int):
+    try:
+        return preflight.check_job(
+            job_id, account_id=owner_accounts.current_account_id()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/usage/summary")
+def usage_summary(days: int = Query(default=30, ge=1, le=365)):
+    return usage_events.summary(
+        account_id=owner_accounts.current_account_id(), days=days
+    )
+
+
+@app.get("/api/review")
+def review(window_hours: int = Query(default=168)):
+    try:
+        return note_review.review(
+            account_id=owner_accounts.current_account_id(),
+            window_hours=window_hours,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

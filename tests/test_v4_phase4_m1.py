@@ -184,19 +184,21 @@ def test_note_metrics_capture_from_outcome_and_manual_upsert():
 
 
 def test_usage_events_summary_handles_unpriced_cost():
+    account = owner_accounts.create_account("M1 用量隔离账号", {})
+    other = owner_accounts.create_account("M1 用量其他账号", {})
     usage_events.record(
         "360", "openai/gpt-image-2.5-sunburst", "image",
-        job_id=1, account_id="default", images=2, latency_ms=1000, cost_micros=2500,
+        job_id=1, account_id=account["id"], images=2, latency_ms=1000, cost_micros=2500,
     )
     usage_events.record(
         "360", "bytedance/doubao-seed-2-0-pro", "llm",
-        job_id=1, account_id="default", tokens_in=100, tokens_out=50, latency_ms=500,
+        job_id=1, account_id=account["id"], tokens_in=100, tokens_out=50, latency_ms=500,
     )
     usage_events.record(
         "360", "openai/gpt-image-2.5-sunburst", "image",
-        job_id=1, account_id="another", images=9, latency_ms=9000,
+        job_id=1, account_id=other["id"], images=9, latency_ms=9000,
     )
-    data = usage_events.summary(account_id="default", days=30)
+    data = usage_events.summary(account_id=account["id"], days=30)
     totals = data["totals"]
     assert totals["events"] == 2
     assert totals["images"] == 2

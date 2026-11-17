@@ -333,7 +333,7 @@
 - 已落地 schema 27：`content_calendar`、`note_metrics`、`usage_events`，并从 `publish_outcomes` 回填历史指标（`saves→collects`）。
 - 已交付 `content_calendar`、`note_metrics`、`usage_events`、`note_review`、`preflight` 五个服务；内容日历统一按 UTC 存储、按 +08 划周/月；一 job 一计划位；不自动发布。
 - 验证：M1 单测 7 passed；定向 49 passed；全量 585 passed, 2 skipped（735.79s）。
-- M1 不改 UI、不接自动发布；M2 接日历视图/提醒/交接，M3 接复盘与成本面板，M4 在生成链路写 `usage_events`。
+- M1 不改 UI、不接自动发布；M2–M4 已在本轮收尾落地：日历视图/提醒、指标/检查单/复盘/成本面板、生成链路 `usage_events` 埋点；真实自动发布仍关闭。
 
 ---
 
@@ -384,6 +384,16 @@
 - MCP 增加攻击面 → 只读、本地 token、默认关闭。
 
 ---
+
+## 4.1 实施状态（2026-11-17）
+
+- 阶段一：已交付并提交 `c70edc2`，发布包素材清单、封面、排序、AI 标识；全量 556 passed。
+- 阶段二：已交付并提交 `116c6dd`、`03fb336`，账号隔离、会话锁、任务持久化、untrusted 清洗、security_events；573 passed。
+- 阶段三：已交付并提交 `a58cfaf`、`20602c5` 等，整篇多图 VLM、style_dna、3—9 张分镜、质量评分与单图重生成；真实 9 图均分 89.56，role_fit≥80 7/9；578 passed。
+- 阶段四 M1：已交付并提交 `ad8be6b`、`7f047b9`，schema 27 与五个数据/服务层；7 项 M1 测试、全量 585 passed。
+- 阶段四 M2–M4：内容日历页、指标快照、preflight、复盘、成本面板与 usage 埋点已落盘，纳入本次收尾提交。
+- 阶段五 P5-FR1–FR5 核心：RAG 评估 7/7、评分文案改「规则初评（排序分）」、DPAPI 密钥加密、GitHub Actions、只读 CLI 已落盘；独立 MCP server、路由/前端拆分与向量索引未做，作为后续。
+- 仍不做真实自动发布；`JICHUANG_ALLOW_AUTO_PUBLISH` 默认 false，发布中心只产出人工发布包。
 
 ## 5. 阶段依赖与交付顺序
 
