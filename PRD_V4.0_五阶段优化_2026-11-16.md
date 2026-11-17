@@ -263,7 +263,7 @@
 - 9 图总耗时/单图耗时可见；单张失败不影响其余；
 - 图片全部有 AI 标识。
 
-**实施状态（2026-11-17）**：已完成 P3-FR1—P3-FR6 主链路，schema 26；真实批次 `b19075c350ab49909891d4bb855ea76c` 分析 20/20（4 篇多图笔记，生成 `note_summaries`/`style_dna`）；job 16 一次生成 9/9 张 sunburst 分镜并写入素材（全部 AI 标识、单图耗时可见）。质量 rubric 均分 82.0（role_fit 均分 81.9）；严格“角色符合 8/9”仍未达到：role_fit≥80 为 4/9，cover/detail2/process 角色语义、AI 水印与真实感需继续迭代。compare 经重生成改善为 94 分、selfie 90。全量测试 578 passed / 2 skipped；验收文档 `验收记录/V4.0_阶段三_视觉质量与整篇多图_2026-11-17.md`。
+**实施状态（2026-11-17）**：已完成 P3-FR1—P3-FR6 主链路，schema 26；真实批次 `b19075c350ab49909891d4bb855ea76c` 分析 20/20（4 篇多图笔记，生成 `note_summaries`/`style_dna`）；job 16 一次生成 9/9 张 sunburst 分镜并写入素材（全部 AI 标识、单图耗时可见）。质量 rubric 首轮均分 82.0；针对 cover/detail2/process 定向迭代后均分 **89.56**、role_fit≥80 **7/9**，三角色分别为 96/95/95 分；严格“角色符合 8/9”仍差 1 张（detail 71、detail3 70），AI 水印与局部真实感需继续迭代。compare 94 分、selfie 90。全量测试 578 passed / 2 skipped；三角色提示回写后定向 39 passed；验收文档 `验收记录/V4.0_阶段三_视觉质量与整篇多图_2026-11-17.md`。
 
 #### 不包含
 
