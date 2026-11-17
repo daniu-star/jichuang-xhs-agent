@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import time
 import zipfile
 from urllib.parse import quote
 
@@ -55,6 +56,8 @@ from app.schemas import (
     WorkspaceUpdateInput,
     CreatorCookieInput,
     ImageGenerateInput,
+    ImageRegenerateInput,
+    ImageQualityScoreInput,
     AssetSelectionInput,
     AssetOrderInput,
     AssetLabelInput,
@@ -71,6 +74,7 @@ from app.services import (
     creator_insights,
     asset_sets,
     image_direction,
+    image_quality,
     image_set,
     job_drafts,
     owner_accounts,
@@ -1281,11 +1285,13 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
         items: list[dict] = []
         errors: list[dict] = []
         prompts: list[str] = []
+        total_started = time.perf_counter()
         for image in plan.get("images") or []:
             prompt = _image_set_prompt(
                 job, image, style_bible, payload.style, payload.prompt
             )
             prompts.append(prompt)
+            started = time.perf_counter()
             try:
                 generated = integrations.generate_images(
                     prompt,
@@ -1304,11 +1310,13 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
                     }
                 )
                 continue
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
             for item in generated:
                 item["role"] = image.get("role")
                 item["role_label"] = image.get("role_label")
                 item["index"] = image.get("index")
                 item["text"] = image.get("text")
+                item["elapsed_ms"] = elapsed_ms
                 if item.get("role") in text_overlay.TEXT_OVERLAY_ROLES and item.get("path"):
                     item["text_overlay"] = text_overlay.apply(
                         item["path"], image.get("text") or "", variant=str(item["role"])
@@ -1346,6 +1354,7 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
             "count": len(items),
             "errors": errors,
             "mode": "image_set",
+            "elapsed_ms": int((time.perf_counter() - total_started) * 1000),
         }
 
     brief = image_direction.cached_direction(job_id, job) or image_direction.rules_brief(job)
@@ -1369,6 +1378,95 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - 外部服务错误只回可读信息
         raise HTTPException(status_code=502, detail=f"配图生成失败：{exc}") from exc
+
+
+@app.post("/api/jobs/{job_id}/images/regenerate")
+def job_images_regenerate(job_id: int, payload: ImageRegenerateInput):
+    job = _owned_job(job_id)
+    try:
+        built = image_set.build_set(job_id, payload.count, style=payload.style or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    plan = built.get("plan") or {}
+    images = plan.get("images") or []
+    target = next(
+        (item for item in images if int(item.get("index") or 0) == payload.index),
+        None,
+    )
+    if target is None:
+        target = next((item for item in images if item.get("role") == payload.role), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="这一组分镜里没有对应的图片位置")
+    prompt = _image_set_prompt(
+        job,
+        target,
+        plan.get("style_bible") or {},
+        payload.style,
+        payload.prompt,
+    )
+    started = time.perf_counter()
+    try:
+        generated = integrations.generate_images(
+            prompt,
+            count=1,
+            size="1024x1536",
+            job_id=job_id,
+            quality="high",
+        )
+    except Exception as exc:  # noqa: BLE001 - 单张重生成只回可读错误
+        raise HTTPException(status_code=502, detail=f"单张重生成失败：{exc}") from exc
+    if not generated:
+        raise HTTPException(status_code=502, detail="图片服务没有返回可保存的图片")
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    item = dict(generated[0])
+    item["role"] = target.get("role")
+    item["role_label"] = target.get("role_label")
+    item["index"] = target.get("index")
+    item["text"] = target.get("text")
+    item["elapsed_ms"] = elapsed_ms
+    item["prompt_hash"] = asset_sets.prompt_hash(prompt)
+    if item.get("role") in text_overlay.TEXT_OVERLAY_ROLES and item.get("path"):
+        item["text_overlay"] = text_overlay.apply(
+            item["path"], target.get("text") or "", variant=str(item["role"])
+        )
+        if item["text_overlay"]:
+            item["size"] = Path(item["path"]).stat().st_size
+    try:
+        asset = asset_sets.register_single_generated(
+            job_id, item, replace_asset_id=payload.replace_asset_id
+        )
+        if asset:
+            asset_sets.apply_ai_labels(job_id, [int(asset["id"])])
+            asset = asset_sets.get_asset(job_id, int(asset["id"])) or asset
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "item": item,
+        "asset": asset,
+        "plan_item": target,
+        "elapsed_ms": elapsed_ms,
+        "model": item.get("model") or "",
+    }
+
+
+@app.post("/api/jobs/{job_id}/assets/{asset_id}/evaluate")
+def job_asset_evaluate(job_id: int, asset_id: int):
+    _owned_job(job_id)
+    try:
+        return image_quality.evaluate_asset(job_id, asset_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - VLM 错误只回可读信息
+        raise HTTPException(status_code=502, detail=f"质量评估失败：{exc}") from exc
+
+
+@app.patch("/api/jobs/{job_id}/assets/{asset_id}/quality")
+def job_asset_quality(job_id: int, asset_id: int, payload: ImageQualityScoreInput):
+    _owned_job(job_id)
+    try:
+        return image_quality.set_manual_score(job_id, asset_id, payload.manual_score)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/jobs/{job_id}/visual-direction")

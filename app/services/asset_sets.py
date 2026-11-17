@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import settings
-from app.db import connect, utc_now
+from app.db import connect, json_dump, json_load, utc_now
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_SELECTED = 18
@@ -72,6 +72,10 @@ def _asset_dict(row: Any, job_id: int) -> dict[str, Any]:
         "width": int(row["width"] or 0),
         "height": int(row["height"] or 0),
         "model": str(row["model"] or ""),
+        "generation_ms": int(row["generation_ms"] or 0) if "generation_ms" in row.keys() else 0,
+        "quality_score": int(row["quality_score"] or 0) if "quality_score" in row.keys() else 0,
+        "quality": json_load(row["quality_json"] or "{}") if "quality_json" in row.keys() else {},
+        "manual_score": int(row["manual_score"] or 0) if "manual_score" in row.keys() else 0,
         "created_at": str(row["created_at"] or ""),
     }
 
@@ -146,6 +150,7 @@ def _insert_asset(
     model: str = "",
     prompt_hash: str = "",
     has_ai_label: bool = False,
+    generation_ms: int = 0,
 ) -> None:
     path = _asset_dir(job_id) / filename
     width, height = _image_size(path)
@@ -153,8 +158,9 @@ def _insert_asset(
         """
         INSERT INTO content_assets
         (job_id, set_id, filename, position, role, is_cover, selected, size,
-         width, height, model, prompt_hash, has_ai_label, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         width, height, model, prompt_hash, has_ai_label, generation_ms,
+         created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             job_id,
@@ -170,6 +176,7 @@ def _insert_asset(
             model,
             prompt_hash,
             1 if has_ai_label else 0,
+            int(generation_ms or 0),
             utc_now(),
             utc_now(),
         ),
@@ -349,8 +356,108 @@ def register_generated(
                 model=str(item.get("model") or ""),
                 prompt_hash=prompt_hash,
                 has_ai_label=bool(item.get("has_ai_label")),
+                generation_ms=int(item.get("elapsed_ms") or 0),
             )
     return list_assets(job_id)
+
+
+def get_asset(job_id: int, asset_id: int) -> dict[str, Any] | None:
+    rows = [item for item in list_assets(job_id) if int(item["id"]) == int(asset_id)]
+    return rows[0] if rows else None
+
+
+def register_single_generated(
+    job_id: int,
+    item: dict[str, Any],
+    *,
+    replace_asset_id: int | None = None,
+) -> dict[str, Any]:
+    """登记单张重生成图；替换旧图时继承位置与封面角色，不打断整组。"""
+    filename = Path(str(item.get("path") or item.get("name") or "")).name
+    if not filename or not (_asset_dir(job_id) / filename).is_file():
+        raise ValueError("生成图片不存在")
+    with connect() as conn:
+        if not _job_exists(conn, job_id):
+            raise ValueError(f"内容任务不存在：{job_id}")
+        old = None
+        if replace_asset_id is not None:
+            old = conn.execute(
+                "SELECT * FROM content_assets WHERE id = ? AND job_id = ?",
+                (int(replace_asset_id), job_id),
+            ).fetchone()
+            if old is None:
+                raise ValueError("要替换的图片不存在")
+        set_row = conn.execute(
+            "SELECT id FROM asset_sets WHERE id = ?",
+            (str(old["set_id"]) if old else "",),
+        ).fetchone() if old else None
+        set_id = str(set_row["id"]) if set_row else _ensure_set(conn, job_id, source="generated")["id"]
+        position = int(old["position"]) if old else _next_position(conn, job_id)
+        is_cover = bool(old["is_cover"]) if old else not _has_cover(conn, job_id)
+        conn.execute(
+            "DELETE FROM content_assets WHERE job_id = ? AND filename = ?",
+            (job_id, filename),
+        )
+        _insert_asset(
+            conn,
+            job_id=job_id,
+            set_id=set_id,
+            filename=filename,
+            position=position,
+            role=str(item.get("role") or (old["role"] if old else "")),
+            selected=True,
+            is_cover=is_cover,
+            model=str(item.get("model") or ""),
+            prompt_hash=str(item.get("prompt_hash") or ""),
+            has_ai_label=bool(item.get("has_ai_label")),
+            generation_ms=int(item.get("elapsed_ms") or 0),
+        )
+        if old:
+            conn.execute(
+                "UPDATE content_assets SET selected = 0, is_cover = 0, updated_at = ? WHERE id = ?",
+                (utc_now(), int(old["id"])),
+            )
+        row = conn.execute(
+            "SELECT id FROM content_assets WHERE job_id = ? AND filename = ?",
+            (job_id, filename),
+        ).fetchone()
+    return get_asset(job_id, int(row["id"])) or {}
+
+
+def update_quality(
+    job_id: int,
+    asset_id: int,
+    *,
+    quality_score: int | None = None,
+    quality_json: dict[str, Any] | None = None,
+    manual_score: int | None = None,
+) -> dict[str, Any]:
+    fields: list[str] = []
+    values: list[Any] = []
+    if quality_score is not None:
+        fields.append("quality_score = ?")
+        values.append(max(0, min(100, int(quality_score))))
+    if quality_json is not None:
+        fields.append("quality_json = ?")
+        values.append(json_dump(quality_json))
+    if manual_score is not None:
+        fields.append("manual_score = ?")
+        values.append(max(0, min(10, int(manual_score))))
+    if not fields:
+        raise ValueError("没有要更新的质量字段")
+    values.extend([utc_now(), int(asset_id), int(job_id)])
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE content_assets SET {', '.join(fields)}, updated_at = ?"
+            " WHERE id = ? AND job_id = ?",
+            values,
+        )
+        if cur.rowcount == 0:
+            raise ValueError("图片不存在")
+    row = get_asset(job_id, asset_id)
+    if row is None:
+        raise ValueError("图片不存在")
+    return row
 
 
 def update_selection(

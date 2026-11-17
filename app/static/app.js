@@ -660,7 +660,7 @@ async function reanalyzeVisualLearning(){
 }
 $("#visual-reanalyze")?.addEventListener("click",reanalyzeVisualLearning);
 async function loadJobs(){try{const jobs=await api("/api/jobs");const kept=currentJob?jobs.find(job=>Number(job.id)===Number(currentJob.id)):null;currentJob=kept||jobs[0]||null;if(currentJob)renderJob(currentJob);else{$("#job-empty").classList.remove("hidden");$("#job-editor").classList.add("hidden");}}catch(e){toast(e.message,true);}}
-function renderJob(job){if(currentJob&&Number(currentJob.id)!==Number(job.id))jobDraftPollToken+=1;const vr=$("#vision-result");if(vr){vr.hidden=true;vr.innerHTML="";}$("#job-draft-progress")?.classList.add("hidden");selectedCoverUrl="";selectedAssetName="";$("#job-empty").classList.add("hidden");$("#job-editor").classList.remove("hidden");$("#job-id").textContent=`任务 #${job.id}`;$("#job-topic").textContent=job.topic_title;$("#job-title").value=job.selected_title;$("#job-hook").value=job.selected_hook;$("#job-body").value=job.body;renderFactoryPrediction(job.prediction);schedulePrediction();renderPreview();loadFactoryImages();}
+function renderJob(job){if(currentJob&&Number(currentJob.id)!==Number(job.id)){jobDraftPollToken+=1;currentImageSetPlan=null;renderImageSetPlan(null);}const vr=$("#vision-result");if(vr){vr.hidden=true;vr.innerHTML="";}$("#job-draft-progress")?.classList.add("hidden");selectedCoverUrl="";selectedAssetName="";$("#job-empty").classList.add("hidden");$("#job-editor").classList.remove("hidden");$("#job-id").textContent=`任务 #${job.id}`;$("#job-topic").textContent=job.topic_title;$("#job-title").value=job.selected_title;$("#job-hook").value=job.selected_hook;$("#job-body").value=job.body;renderFactoryPrediction(job.prediction);schedulePrediction();renderPreview();loadFactoryImages();}
 function renderFactoryPrediction(prediction){
   if(!prediction)return;
   $("#prediction-headline").textContent=`当前更偏向${prediction.dominant_potential_label}潜质`;
@@ -1739,6 +1739,7 @@ function renderPublishPreview(){
 }
 let currentAssets = [];
 let currentAssetSummary = {};
+let currentImageSetPlan = null;
 let assetSaving = false;
 function setAssetBusy(busy){
   assetSaving = busy;
@@ -1787,8 +1788,16 @@ function renderAssetManager(){
     return `<article class="asset-card${cover ? " is-cover" : ""}${selected ? " is-selected" : " is-unselected"}" data-asset-id="${id}">
       <img src="${escapeAttr(item.url)}" alt="${escapeAttr(item.name)}" loading="lazy">
       <div class="asset-card-head"><b>${index + 1}</b><span>${escapeHtml(item.role || item.set_label || "素材")}</span></div>
+      <div class="asset-card-meta">
+        <span class="asset-score${Number(item.quality_score || 0) >= 75 ? " is-good" : Number(item.quality_score || 0) > 0 ? " is-warn" : ""}">${Number(item.quality_score || 0) ? `质量 ${Number(item.quality_score)}` : "未评估"}</span>
+        ${Number(item.manual_score || 0) ? `<span>人工 ${Number(item.manual_score)}/10</span>` : ""}
+        ${item.model ? `<span>${escapeHtml(publishShortModel(item.model))}</span>` : ""}
+        ${Number(item.generation_ms || 0) ? `<span>${(Number(item.generation_ms) / 1000).toFixed(1)}s</span>` : ""}
+      </div>
       <label class="asset-select"><input type="checkbox" data-asset-select="${id}" ${selected ? "checked" : ""}> 选入发布包</label>
       <div class="asset-card-actions">
+        <button type="button" class="text-button" data-asset-evaluate="${id}">评估</button>
+        <button type="button" class="text-button" data-asset-regenerate="${id}" data-role="${escapeAttr(item.role || "")}">重生成</button>
         <button type="button" class="text-button" data-asset-cover="${id}" ${cover ? "disabled" : ""}>${cover ? "封面" : "设封面"}</button>
         <button type="button" class="text-button" data-asset-up="${id}" ${index === 0 ? "disabled" : ""}>↑</button>
         <button type="button" class="text-button" data-asset-down="${id}" ${index === currentAssets.length - 1 ? "disabled" : ""}>↓</button>
@@ -1829,6 +1838,40 @@ $("#factory-images")?.addEventListener("change", event => {
 });
 $("#factory-images")?.addEventListener("click", async event => {
   if(assetSaving) return;
+  const evaluate = event.target.closest("[data-asset-evaluate]");
+  if(evaluate){
+    const id = Number(evaluate.dataset.assetEvaluate);
+    evaluate.disabled = true;
+    evaluate.textContent = "评估中…";
+    try{
+      const data = await api(`/api/jobs/${currentJob.id}/assets/${id}/evaluate`, {method:"POST"});
+      const score = Number(data?.quality?.score || 0);
+      toast(`质量评分 ${score}${score < 60 ? "，建议重生成" : ""}`);
+      await loadFactoryImages();
+    }catch(error){toast(error.message,true);}
+    finally{evaluate.disabled = false; evaluate.textContent = "评估";}
+    return;
+  }
+  const regenerate = event.target.closest("[data-asset-regenerate]");
+  if(regenerate){
+    const id = Number(regenerate.dataset.assetRegenerate);
+    const role = regenerate.dataset.role || "";
+    if(!confirm("重生成这一张？会替换当前图并保留它在整组里的位置。")) return;
+    regenerate.disabled = true;
+    regenerate.textContent = "重生成中…";
+    try{
+      const data = await api(`/api/jobs/${currentJob.id}/images/regenerate`, {method:"POST", body:JSON.stringify({
+        role,
+        count:Number(currentImageSetPlan?.count || currentAssets.length || 3),
+        replace_asset_id:id,
+      })});
+      const model = data?.item?.model;
+      toast(`已替换这一张${model ? ` · ${publishShortModel(model)}` : ""}`);
+      await loadFactoryImages();
+    }catch(error){toast(error.message,true);}
+    finally{regenerate.disabled = false; regenerate.textContent = "重生成";}
+    return;
+  }
   const cover = event.target.closest("[data-asset-cover]");
   if(cover){
     const id = Number(cover.dataset.assetCover);
@@ -1878,13 +1921,21 @@ $("#asset-apply-labels")?.addEventListener("click", async () => {
     toast(warnings.length ? `已补 ${Number(data.count || 0)} 张，${warnings.length} 张失败` : `已补 ${Number(data.count || 0)} 张 AI 标识`);
   }catch(error){toast(error.message,true);}
 });
-function renderImageSetPlan(plan){
+function renderImageSetPlan(plan, items, errors){
+  currentImageSetPlan=plan||null;
   const box=$("#image-set-plan"); if(!box)return;
   const images=Array.isArray(plan?.images)?plan.images:[];
   if(!images.length){box.hidden=true;box.innerHTML="";return;}
+  const generated=new Set((Array.isArray(items)?items:[]).map(item=>Number(item.index)).filter(Boolean));
+  const failed=new Set((Array.isArray(errors)?errors:[]).map(item=>Number(item.index)).filter(Boolean));
   box.hidden=false;
   box.innerHTML=`<div class="image-set-plan-head"><b>这一组的分镜</b><span>${images.length} 张 · 同一套人物/光线/配色</span></div>`+
-    images.map(item=>`<div class="image-set-plan-item"><i>${escapeHtml(String(item.index||""))}</i><div><b>${escapeHtml(item.role_label||item.role||"配图")}</b><p>${escapeHtml(item.subject||"")}</p><span>${escapeHtml(item.text||"")}</span></div></div>`).join("");
+    images.map(item=>{
+      const index=Number(item.index);
+      const state=generated.has(index)?"已生成":failed.has(index)?"失败":"待生成";
+      return `<div class="image-set-plan-item${failed.has(index)?" is-failed":generated.has(index)?" is-done":""}"><i>${escapeHtml(String(item.index||""))}</i><div><b>${escapeHtml(item.role_label||item.role||"配图")}</b><p>${escapeHtml(item.subject||"")}</p><span>${escapeHtml(item.text||"")} · ${state}</span></div></div>`;
+    }).join("")+
+    (Array.isArray(errors)&&errors.length?`<p class="image-set-plan-error">${errors.map(item=>`第 ${escapeHtml(String(item.index||""))} 张：${escapeHtml(item.error||"生成失败")}`).join("；")}</p>`:"");
 }
 
 async function generateImages(){
@@ -1895,7 +1946,7 @@ async function generateImages(){
     const data=await api(`/api/jobs/${currentJob.id}/images/generate`,{method:"POST",body:JSON.stringify({
       count:Number($("#image-count")?.value||3),style:$("#image-style")?.value||"",mode:"image_set",
     })});
-    if(data.plan)renderImageSetPlan(data.plan);
+    if(data.plan)renderImageSetPlan(data.plan,data.items,data.errors);
     selectedCoverUrl=data.items?.[0]?.url||"";selectedAssetName=data.items?.[0]?.name||"";
     await loadFactoryImages();
     const usedModel=data.items?.[0]?.model;

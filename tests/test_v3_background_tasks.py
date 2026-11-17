@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 
 from fastapi.testclient import TestClient
@@ -26,10 +27,13 @@ def _wait_task(client: TestClient, task_id: str, timeout: float = 5.0) -> dict:
 def test_topic_generation_returns_task_before_llm_finishes(monkeypatch):
     from app.services import agent
 
+    release = threading.Event()
+
     def fake_generate(focus, limit, target_metric, *, created_by="", progress=None, account_id=""):
         if progress:
             progress(40, "豆包正在生成选题")
-        time.sleep(0.2)
+        # 卡住后台线程，证明 HTTP 响应不是等模型返回后才发出的。
+        assert release.wait(timeout=3)
         if progress:
             progress(100, "选题卡已更新")
         return [{"id": index, "title": f"测试选题 {index}"} for index in range(limit)]
@@ -45,7 +49,8 @@ def test_topic_generation_returns_task_before_llm_finishes(monkeypatch):
         assert response.status_code == 200
         body = response.json()
         assert body["task_id"]
-        assert time.monotonic() - started_at < 0.15
+        assert time.monotonic() - started_at < 1.0
+        release.set()
 
         task = _wait_task(client, body["task_id"])
         assert task["status"] == "completed"

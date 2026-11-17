@@ -1538,3 +1538,13 @@ body .module-toolbar > div:first-child > span { font-size: 11px; }
   font-size: 11px;
   color: var(--sage);
 }
+
+.asset-card-meta { display: flex; flex-wrap: wrap; gap: 4px 6px; padding: 4px 8px 0; color: var(--paper-faint); font-size: 9px; }
+.asset-card-meta span { padding: 2px 5px; border: 1px solid var(--line); border-radius: 2px; white-space: nowrap; }
+.asset-score { color: var(--muted); }
+.asset-score.is-good { color: #9fd7bd; border-color: rgba(88,170,133,.35); }
+.asset-score.is-warn { color: #e7c47a; border-color: rgba(210,164,72,.35); }
+
+.image-set-plan-item.is-done { border-color: rgba(88,170,133,.35); }
+.image-set-plan-item.is-failed { border-color: rgba(210,164,72,.45); }
+.image-set-plan-error { margin: 8px 0 0; color: #e7c47a; font-size: 10px; line-height: 1.5; }

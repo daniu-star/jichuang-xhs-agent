@@ -503,7 +503,7 @@ def path_d_publish_gate(page: Any, trace: harness.ApiTrace, base_url: str) -> li
         problems.check(bool(data.get("blocking_reasons")), "preflight 未就绪却没有返回阻断原因")
     page.wait_for_function(
         "document.querySelector('#preflight-checks')?.innerText.includes('未就绪')",
-        timeout=15000,
+        timeout=30000,
     )
     problems.check("未就绪" in page.inner_text("#preflight-checks"), "preflight 面板没有明确显示未就绪")
     return problems

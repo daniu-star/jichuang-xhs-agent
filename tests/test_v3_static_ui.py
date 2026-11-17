@@ -176,3 +176,19 @@ def test_v4_asset_manager_selection_and_publish_package_contract():
     assert "setAssetBusy" in APP_JS
     assert "_封面" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
     assert "manifest.json" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+
+
+def test_v4_stage3_quality_and_regenerate_contract():
+    for required in (
+        'data-asset-evaluate',
+        'data-asset-regenerate',
+        'data-asset-cover',
+        'asset-card-meta',
+        'asset-score',
+    ):
+        assert required in APP_JS
+    assert "/images/regenerate" in APP_JS
+    assert "/assets/${id}/evaluate" in APP_JS
+    assert "generation_ms" in APP_JS
+    assert "image-set-plan-item" in APP_JS
+    assert "已生成" in APP_JS and "待生成" in APP_JS

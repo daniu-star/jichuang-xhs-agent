@@ -22,7 +22,7 @@ MAX_COVERS = 20
 MAX_NOTE_IMAGES = 6
 MAX_NOTES = 5
 VLM_MAX_ATTEMPTS = 3
-VLM_WORKERS = 2
+VLM_WORKERS = 3
 VLM_RETRYABLE = re.compile(r"空内容|连接失败|timed out|超时|不是 JSON|无法解析|HTTP 5\d\d|429|限流|频繁")
 SENSITIVE_AUDIENCE = re.compile(r"女生|女孩|少女|未成年|学生|萝莉|美女|颜值|年轻女")
 ANALYSIS_FIELDS = (
@@ -277,6 +277,80 @@ def _unique(items: list[str], limit: int = 4) -> list[str]:
     return result
 
 
+def _note_summaries(
+    items: list[dict[str, Any]],
+    covers: list[dict[str, Any]],
+    style: dict[str, Any],
+    limit: int = MAX_NOTES,
+) -> list[dict[str, Any]]:
+    """按篇聚合逐图分析，保留这一篇的图序与角色，而不是只给全批均值。"""
+    grouped: dict[Any, list[dict[str, Any]]] = {}
+    for item in items:
+        grouped.setdefault(item.get("signal_id"), []).append(item)
+    total_by_signal = {
+        cover["signal"].get("id"): int(cover.get("image_total") or 0)
+        for cover in covers
+    }
+    result: list[dict[str, Any]] = []
+    for signal_id, note_items in grouped.items():
+        note_items = sorted(
+            note_items,
+            key=lambda item: (int(item.get("image_index") or 0), int(item.get("signal_id") or 0)),
+        )
+        sequence = [
+            {
+                "index": item.get("image_index"),
+                "role": _clean(item.get("sequence_role") or "", 30),
+                "subject": _clean(item.get("subject") or "", 80),
+                "layout": _clean(item.get("layout") or "", 60),
+            }
+            for item in note_items
+        ]
+        result.append(
+            {
+                "signal_id": signal_id,
+                "title": _clean(note_items[0].get("title"), 120),
+                "image_count": total_by_signal.get(signal_id) or len(note_items),
+                "analyzed_count": len(note_items),
+                "sequence": sequence,
+                "borrowable": _unique([item.get("borrowable", "") for item in note_items], 3),
+                "avoid": _unique([item.get("avoid", "") for item in note_items], 3),
+            }
+        )
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _style_dna(items: list[dict[str, Any]], style: dict[str, Any]) -> dict[str, Any]:
+    """把账号定位与本批真实视觉证据合并成可复用的风格 DNA。"""
+    usable = [item for item in items if not item.get("style_mismatch")] or items
+    preferred = _clean(style.get("visual_style") or "实拍质感", 40)
+
+    def top(field: str, limit: int = 2) -> list[str]:
+        return [value for value, _ in _top_values(usable, field, limit)]
+
+    sequences = [
+        _clean(item.get("sequence_role") or "", 30)
+        for item in sorted(usable, key=lambda row: int(row.get("image_index") or 0))
+        if _clean(item.get("sequence_role") or "", 30)
+    ]
+    sequence_pattern = " → ".join(dict.fromkeys(sequences))
+    return {
+        "visual_style": preferred,
+        "medium": top("medium", 2),
+        "palette": top("colors", 3),
+        "lighting": top("lighting", 2),
+        "composition": top("composition", 2),
+        "layout": top("layout", 2),
+        "typography": top("typography", 2),
+        "information_density": top("information_density", 2),
+        "sequence_pattern": sequence_pattern[:160],
+        "borrowable": _unique([item.get("borrowable", "") for item in usable], 4),
+        "avoid": _unique([item.get("avoid", "") for item in usable], 4),
+    }
+
+
 def _rules_summary(
     run_id: str,
     signals: list[dict[str, Any]],
@@ -320,6 +394,12 @@ def _rules_summary(
         "analyzed_count": 0,
         "common_patterns": patterns,
         "recommended_directions": directions,
+        "note_summaries": [],
+        "style_dna": {
+            **_style_dna([], style),
+            "borrowable": directions[:2],
+            "avoid": ["不照搬标题和封面文字，只保留结构"],
+        },
         "copy_notes": [
             f"目标人群：{audience}",
             f"语气：{tone}",
@@ -373,6 +453,8 @@ def _vlm_summary(
         "analyzed_count": len(items),
         "common_patterns": _common_patterns(items),
         "recommended_directions": directions,
+        "note_summaries": _note_summaries(items, covers, style),
+        "style_dna": _style_dna(items, style),
         "copy_notes": copy_notes,
         "warnings": warnings,
         "items": items,
@@ -683,8 +765,25 @@ def prompt_context() -> str:
     patterns = summary.get("common_patterns") or []
     directions = summary.get("recommended_directions") or []
     notes = summary.get("copy_notes") or []
+    dna = summary.get("style_dna") or {}
     if patterns:
         parts.append("共性：" + "；".join(str(item) for item in patterns[:4]))
+    if dna:
+        dna_parts = []
+        for key, label in (
+            ("visual_style", "风格"),
+            ("palette", "配色"),
+            ("lighting", "光线"),
+            ("layout", "版式"),
+            ("sequence_pattern", "图序"),
+        ):
+            value = dna.get(key)
+            if isinstance(value, list):
+                value = "、".join(str(item) for item in value[:2])
+            if value:
+                dna_parts.append(f"{label}：{value}")
+        if dna_parts:
+            parts.append("风格 DNA：" + "；".join(dna_parts))
     if directions:
         parts.append("可借鉴：" + "；".join(str(item) for item in directions[:3]))
     if notes:

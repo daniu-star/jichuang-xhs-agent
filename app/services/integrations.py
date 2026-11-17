@@ -563,6 +563,7 @@ def analyze_image(
     prompt: str,
     *,
     job_id: int | None = None,
+    timeout: int = 180,
 ) -> dict[str, Any]:
     """VLM 分析：http(s) 先下载并压缩，失败回退 URL；本地文件名按任务 assets 解析。"""
     source = (image_source or "").strip()
@@ -597,7 +598,7 @@ def analyze_image(
             ],
         },
     ]
-    result = chat_json("vlm", messages, temperature=0.2)
+    result = chat_json("vlm", messages, temperature=0.2, timeout=timeout)
     return {"analysis": result["text"], "source": source}
 
 

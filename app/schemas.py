@@ -324,6 +324,19 @@ class ImageGenerateInput(BaseModel):
     mode: str = Field(default="single", pattern=r"^(single|image_set)$")
 
 
+class ImageRegenerateInput(BaseModel):
+    index: int = Field(default=1, ge=1, le=9)
+    count: int = Field(default=3, ge=1, le=9)
+    role: str = Field(default="", max_length=40)
+    style: str = Field(default="", max_length=60)
+    prompt: str = Field(default="", max_length=600)
+    replace_asset_id: Optional[int] = None
+
+
+class ImageQualityScoreInput(BaseModel):
+    manual_score: int = Field(ge=1, le=10)
+
+
 class AssetSelectionInput(BaseModel):
     asset_ids: list[int] = Field(default_factory=list)
     cover_asset_id: Optional[int] = None

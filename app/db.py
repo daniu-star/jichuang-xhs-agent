@@ -13,7 +13,7 @@ from typing import Any, Iterator
 from app.config import settings
 
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 # 迁移必须幂等，且只能新增结构或补齐缺失列；不得删除历史数据。
 MIGRATIONS: tuple[tuple[int, str], ...] = (
@@ -42,6 +42,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (23, "v3_publish_automation"),
     (24, "v4_asset_sets"),
     (25, "v4_owner_accounts_tasks"),
+    (26, "v4_image_quality"),
 )
 
 
@@ -958,6 +959,14 @@ def _migration_v4_asset_sets(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v4_image_quality(conn: sqlite3.Connection) -> None:
+    """V4 阶段三：记录每张生成图的模型、耗时与质量评分。"""
+    _add_column(conn, "content_assets", "generation_ms", "INTEGER NOT NULL DEFAULT 0")
+    _add_column(conn, "content_assets", "quality_score", "INTEGER NOT NULL DEFAULT 0")
+    _add_column(conn, "content_assets", "quality_json", "TEXT NOT NULL DEFAULT '{}'")
+    _add_column(conn, "content_assets", "manual_score", "INTEGER NOT NULL DEFAULT 0")
+
+
 def _migration_v4_owner_accounts_tasks(conn: sqlite3.Connection) -> None:
     """V4 阶段二：运营者账号、持久任务、安全审计。
 
@@ -1083,6 +1092,7 @@ _MIGRATION_HANDLERS = {
     23: _migration_v3_publish_automation,
     24: _migration_v4_asset_sets,
     25: _migration_v4_owner_accounts_tasks,
+    26: _migration_v4_image_quality,
 }
 
 
