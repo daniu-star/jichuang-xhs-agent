@@ -328,6 +328,13 @@
 - 样本量小导致建议不可靠 → 少于 10 篇只显示“观察中”，不给结论；
 - 日历增加操作负担 → 默认从“已生成内容”一键加入。
 
+#### M1 实施状态（2026-11-17）
+
+- 已落地 schema 27：`content_calendar`、`note_metrics`、`usage_events`，并从 `publish_outcomes` 回填历史指标（`saves→collects`）。
+- 已交付 `content_calendar`、`note_metrics`、`usage_events`、`note_review`、`preflight` 五个服务；内容日历统一按 UTC 存储、按 +08 划周/月；一 job 一计划位；不自动发布。
+- 验证：M1 单测 7 passed；定向 49 passed；全量 585 passed, 2 skipped（735.79s）。
+- M1 不改 UI、不接自动发布；M2 接日历视图/提醒/交接，M3 接复盘与成本面板，M4 在生成链路写 `usage_events`。
+
 ---
 
 ### 阶段五：专业化与规模化（P2，3—5 周）
