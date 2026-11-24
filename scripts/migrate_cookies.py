@@ -24,6 +24,7 @@ R2/R3 之后所有**新写入**的凭证都走 DPAPI（`app/services/secret_stor
     python scripts/migrate_cookies.py --json           # 机器可读输出
     python scripts/migrate_cookies.py --apply          # 备份 → 迁移（可逆）
     python scripts/migrate_cookies.py --apply --tighten-acl   # 顺带收紧 Windows ACL
+    python scripts/migrate_cookies.py --seal-backups          # 把历史明文备份就地封套
     python scripts/migrate_cookies.py --restore <备份目录>     # 从指定备份回滚
     python scripts/migrate_cookies.py --restore-latest        # 从最近一次备份回滚
 
@@ -35,8 +36,9 @@ R2/R3 之后所有**新写入**的凭证都走 DPAPI（`app/services/secret_stor
 - `--restore <目录>` / `--restore-latest`：逐文件比对备份与 manifest 的 SHA256，
   回写后再次校验；任一文件失败都非零退出并列出失败清单。`--dry-run` 可与
   restore 组合，只做校验不写盘。
-- 备份目录里是**明文凭证副本**，与 `data/` 同等敏感：恢复成功后建议再次
-  `--apply` 加密，或按保留策略尽快清理备份；本脚本不会自动删除备份。
+- 备份**同样加密落盘**（R13）：备份文件是 DPAPI 封套，manifest 里的 SHA256 记的
+  是被封字节的原始摘要，`--restore` 先校验摘要再解密回写。历史遗留的明文备份可用
+  `--seal-backups` 就地封套（幂等），封完再校验一次 SHA256 才替换。
 
 注意
 ----
@@ -47,10 +49,11 @@ R2/R3 之后所有**新写入**的凭证都走 DPAPI（`app/services/secret_stor
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
@@ -83,6 +86,9 @@ UNKNOWN = "unknown"
 BACKUP_DIRNAME = "credential_backups"
 MANIFEST_FILENAME = "backup-manifest.json"
 BACKUP_FORMAT = "jichuang-credential-backup/1"
+# R13：备份文件也是凭证副本，不能明文躺在 data/ 下。备份内容一律装进 DPAPI 封套，
+# manifest 里的 sha256 仍记「被封字节」的摘要，restore 先按摘要校验再解密回写。
+BACKUP_SEAL_FORMAT = "jichuang-credential-backup-seal/1"
 
 
 @dataclass
@@ -309,6 +315,60 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _seal_backup_bytes(data: bytes) -> bytes:
+    """把备份内容封成 DPAPI 密文封套（备份同样不允许明文落盘）。
+
+    没有真加密能力时抛 `SecretStoreError` —— 让 `create_backup` 记为备份失败，
+    调用方随即中止迁移、不写任何凭证文件（fail-closed）。
+    """
+    if not secret_store.protection_available():
+        raise secret_store.SecretStoreError(secret_store.protection_unavailable_reason())
+    encoded = base64.b64encode(data).decode("ascii")
+    sealed = secret_store.protect(encoded)
+    if not sealed or not sealed.startswith(secret_store.PREFIX):
+        raise secret_store.SecretStoreError("DPAPI 未返回密文，拒绝写明文备份")
+    envelope = {
+        "format": BACKUP_SEAL_FORMAT,
+        "sealed": True,
+        "protected": sealed,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "size": len(data),
+    }
+    return json.dumps(envelope, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _is_sealed_bytes(raw: bytes) -> bool:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return isinstance(payload, dict) and payload.get("format") == BACKUP_SEAL_FORMAT
+
+
+def _unseal_backup_bytes(raw: bytes) -> bytes:
+    """解开封套；历史明文备份（无封套）原样返回，保持可回滚。"""
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return raw
+    if not isinstance(payload, dict) or payload.get("format") != BACKUP_SEAL_FORMAT:
+        return raw
+    protected = payload.get("protected")
+    if not isinstance(protected, str) or not protected:
+        raise ValueError("备份封套缺少 protected 字段")
+    encoded = secret_store.unprotect(protected)
+    if not encoded:
+        raise ValueError("备份解密失败（DPAPI 不可用，或备份来自其他用户/机器）")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"备份封套内容不是合法 base64：{type(exc).__name__}") from exc
+    expected = str(payload.get("sha256") or "")
+    if expected and hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("备份解封后 SHA256 与封套记录不一致")
+    return data
+
+
 def _backup_relative(path: Path, data_dir: Path) -> Path:
     """备份内相对路径：data 目录内保结构；仓库根部文件放 `_root/`；其余放 `_external/`。"""
     try:
@@ -365,19 +425,23 @@ def create_backup(targets: list[FileReport], *, data_dir: Path) -> tuple[str, in
         destination = backup_dir / relative
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
+            # 备份内容一律封套后落盘：data/ 下不允许出现明文凭证副本。
+            original = source.read_bytes()
+            sealed = _seal_backup_bytes(original)
+            destination.write_bytes(sealed)
             entries.append(
                 {
                     "original": str(source.resolve()),
                     "relative": str(relative),
-                    "sha256": _sha256(destination),
-                    "size": destination.stat().st_size,
+                    "sha256": hashlib.sha256(original).hexdigest(),
+                    "size": len(original),
+                    "sealed": True,
                     "kind": report.kind,
                     "state": report.state,
                     "count": report.count,
                 }
             )
-        except OSError as exc:
+        except (OSError, secret_store.SecretStoreError) as exc:
             errors.append(f"{source}: {type(exc).__name__}: {exc}")
     try:
         _write_json_atomic(
@@ -450,20 +514,87 @@ def restore_backup(backup_dir: Path, *, data_dir: Path, dry_run: bool) -> dict[s
                 raise ValueError("manifest 缺少 relative")
             if not backup_file.is_file():
                 raise FileNotFoundError(str(backup_file))
-            actual = _sha256(backup_file)
-            if expected and actual != expected:
-                raise ValueError(f"备份文件校验和不匹配（期望 {expected[:12]}…，实际 {actual[:12]}…）")
+            payload = _unseal_backup_bytes(backup_file.read_bytes())
+            actual_payload = hashlib.sha256(payload).hexdigest()
+            if expected and actual_payload != expected:
+                raise ValueError(
+                    f"备份文件校验和不匹配（期望 {expected[:12]}…，实际 {actual_payload[:12]}…）"
+                )
             target = _restore_target(entry, data_dir=data_dir)
             action = "would-restore" if dry_run else "restored"
             if not dry_run:
-                _write_bytes_atomic(target, backup_file.read_bytes())
+                _write_bytes_atomic(target, payload)
                 written = _sha256(target)
                 if expected and written != expected:
                     raise ValueError(f"回写后校验和不匹配（期望 {expected[:12]}…，实际 {written[:12]}…）")
-            result["restored"].append({"path": str(target), "sha256": actual, "action": action})
+            result["restored"].append({"path": str(target), "sha256": actual_payload, "action": action})
         except (OSError, ValueError) as exc:
             result["failed"].append({"path": str(backup_file), "error": f"{type(exc).__name__}: {exc}"})
     result["ok"] = not result["failed"] and bool(result["restored"])
+    return result
+
+
+def seal_existing_backups(*, data_dir: Path, dry_run: bool) -> dict[str, Any]:
+    """把历史备份里的明文副本就地封套（幂等）。
+
+    R5 时期的备份是 `shutil.copy2` 原样复制，等于在 `data/credential_backups/`
+    里留了一份明文凭证。这里逐文件解明文 → 封套 → 校验 SHA256 → 原子替换，
+    并回写 manifest 的 `sealed`/`sha256`（sha256 记的仍是被封字节的摘要）。
+    """
+    result: dict[str, Any] = {
+        "ok": True,
+        "dry_run": dry_run,
+        "sealed": [],
+        "skipped": [],
+        "failed": [],
+        "backup_dirs": 0,
+    }
+    root = _backup_root(data_dir)
+    if not root.is_dir():
+        return result
+    for backup_dir in sorted(item for item in root.iterdir() if item.is_dir()):
+        manifest_path = backup_dir / MANIFEST_FILENAME
+        if not manifest_path.is_file():
+            continue
+        result["backup_dirs"] += 1
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            result["failed"].append({"manifest": str(manifest_path), "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        entries = manifest.get("files") if isinstance(manifest, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            backup_file = backup_dir / str(entry.get("relative") or "")
+            try:
+                if not backup_file.is_file():
+                    raise FileNotFoundError(str(backup_file))
+                raw = backup_file.read_bytes()
+                if _is_sealed_bytes(raw):
+                    entry["sealed"] = True
+                    result["skipped"].append(str(backup_file))
+                    continue
+                digest = hashlib.sha256(raw).hexdigest()
+                entry["sha256"] = digest
+                entry["size"] = len(raw)
+                entry["sealed"] = True
+                if not dry_run:
+                    sealed = _seal_backup_bytes(raw)
+                    if _unseal_backup_bytes(sealed) != raw:
+                        raise ValueError("封套往返校验失败")
+                    _write_bytes_atomic(backup_file, sealed)
+                result["sealed"].append(str(backup_file))
+            except (OSError, ValueError, secret_store.SecretStoreError) as exc:
+                result["failed"].append({"path": str(backup_file), "error": f"{type(exc).__name__}: {exc}"})
+        if not dry_run and not result["failed"]:
+            try:
+                _write_json_atomic(manifest_path, manifest)
+            except OSError as exc:
+                result["failed"].append({"manifest": str(manifest_path), "error": f"{type(exc).__name__}: {exc}"})
+    result["ok"] = not result["failed"]
     return result
 
 
@@ -598,6 +729,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="只体检，不写盘（默认行为，显式写法）")
     parser.add_argument("--rewrite", action="store_true", help="连已加密文件也重写（换机/换用户后重加密）")
     parser.add_argument("--tighten-acl", action="store_true", help="迁移后收紧文件 ACL（Windows 去继承）")
+    parser.add_argument("--seal-backups", action="store_true", help="把历史备份里的明文副本就地封套（幂等）")
     parser.add_argument("--restore", default="", metavar="备份目录", help="从指定备份目录回滚（先校验 SHA256）")
     parser.add_argument("--restore-latest", action="store_true", help="从最近一次备份回滚")
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
@@ -606,13 +738,27 @@ def main(argv: list[str] | None = None) -> int:
     restoring = bool(args.restore) or args.restore_latest
     if args.apply and args.dry_run:
         parser.error("--apply 与 --dry-run 不能同时使用")
+    if args.seal_backups and (args.apply or args.rewrite or args.tighten_acl or restoring):
+        parser.error("--seal-backups 不能与其它写盘动作同时使用")
     if restoring and (args.apply or args.rewrite or args.tighten_acl):
         parser.error("--restore 不能与 --apply/--rewrite/--tighten-acl 同时使用")
     if args.restore and args.restore_latest:
         parser.error("--restore 与 --restore-latest 只能二选一")
 
+    data_dir_for_backups = Path(str(getattr(_settings(), "data_dir", "") or ROOT / "data"))
+    if args.seal_backups:
+        sealed = seal_existing_backups(data_dir=data_dir_for_backups, dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(sealed, ensure_ascii=False, indent=2))
+        else:
+            print(f"备份目录数：{sealed['backup_dirs']}；已封套：{len(sealed['sealed'])}；"
+                  f"跳过（已是封套）：{len(sealed['skipped'])}；失败：{len(sealed['failed'])}")
+            for item in sealed["failed"]:
+                print(f"  失败 {item}", file=sys.stderr)
+        return 0 if sealed["ok"] else 1
+
     if restoring:
-        data_dir = Path(str(getattr(_settings(), "data_dir", "") or ROOT / "data"))
+        data_dir = data_dir_for_backups
         backup_dir = Path(args.restore).expanduser() if args.restore else _latest_backup_dir(data_dir)
         if backup_dir is None:
             print(f"没有可用备份：{_backup_root(data_dir)}", file=sys.stderr)
