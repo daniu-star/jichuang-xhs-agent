@@ -119,6 +119,7 @@ class DailyJob:
 JOBS: tuple[DailyJob, ...] = (
     DailyJob("trend_collect", "每日热点采集", "08:30", "collect"),
     DailyJob("account_refresh", "目标账号到期刷新", "09:00", "review_candidates"),
+    DailyJob("publish_recovery_scan", "发布复盘到期扫描", "10:00", "recover"),
     DailyJob("daily_report", "生成运营日报", "23:30", "report"),
 )
 
@@ -243,9 +244,21 @@ def _run_daily_report() -> dict[str, Any]:
     return {"report_date": report["report_date"], "status": report["status"]}
 
 
+def _run_publish_recovery_scan() -> dict[str, Any]:
+    from app.services import publishing
+
+    result = publishing.scan_due_recovery()
+    return {
+        "checked": result["checked"],
+        "overdue": result["overdue"],
+        "ids": result["ids"],
+    }
+
+
 RUNNERS: dict[str, Callable[[], dict[str, Any]]] = {
     "trend_collect": _run_trend_collect,
     "account_refresh": _run_account_refresh,
+    "publish_recovery_scan": _run_publish_recovery_scan,
     "daily_report": _run_daily_report,
 }
 

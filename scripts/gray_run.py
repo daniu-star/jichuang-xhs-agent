@@ -177,7 +177,9 @@ def main() -> int:
                     "status": "approved",
                 },
             )
-            gate = content_gate.evaluate(job["id"], account_id=GRAY_ACCOUNT)
+            gate = content_gate.evaluate(
+                job["id"], account_id=GRAY_ACCOUNT, visibility_account_id=GRAY_ACCOUNT
+            )
             session = publishing.prepare(job["id"], account_id=GRAY_ACCOUNT)
             session_id = session["id"]
             deadline = time.time() + 90

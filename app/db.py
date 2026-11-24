@@ -13,7 +13,7 @@ from typing import Any, Iterator
 from app.config import settings
 
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 # 迁移必须幂等，且只能新增结构或补齐缺失列；不得删除历史数据。
 MIGRATIONS: tuple[tuple[int, str], ...] = (
@@ -44,6 +44,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (25, "v4_owner_accounts_tasks"),
     (26, "v4_image_quality"),
     (27, "v4_phase4_m1"),
+    (28, "v4_recovery_executor"),
 )
 
 
@@ -1185,6 +1186,42 @@ def _migration_v4_owner_accounts_tasks(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migration_v4_recovery_executor(conn: sqlite3.Connection) -> None:
+    """V4 复盘回收执行器：补齐任务调度字段（纯增量，可重复执行）。
+
+    只补列与回填，不改既有列、不改历史行状态：
+    - next_due_at 由既有的 due_at 推出（due_at 本身就是计划时间 + 档位），
+      逾期任务保持 pending/overdue 原状，不回填成 done；
+    - resolved_by 只给历史 done 行补 ``manual``，其余留空由代码派生。
+    迁移用 SAVEPOINT 包起来，避免 ALTER 逐条自动提交造成半迁移。
+    """
+    table = "publish_recovery_tasks"
+    columns = (
+        ("last_attempt_at", "TEXT NOT NULL DEFAULT ''"),
+        ("next_due_at", "TEXT NOT NULL DEFAULT ''"),
+        ("skipped_reason", "TEXT NOT NULL DEFAULT ''"),
+        ("resolved_by", "TEXT NOT NULL DEFAULT ''"),
+    )
+    conn.execute("SAVEPOINT migration_v4_recovery_executor")
+    try:
+        for column, definition in columns:
+            _add_column(conn, table, column, definition)
+        conn.execute(
+            "UPDATE publish_recovery_tasks SET next_due_at = due_at"
+            " WHERE next_due_at = '' AND due_at <> ''"
+            " AND status IN ('pending', 'overdue')"
+        )
+        conn.execute(
+            "UPDATE publish_recovery_tasks SET resolved_by = 'manual'"
+            " WHERE resolved_by = '' AND status = 'done'"
+        )
+        conn.execute("RELEASE SAVEPOINT migration_v4_recovery_executor")
+    except BaseException:
+        conn.execute("ROLLBACK TO SAVEPOINT migration_v4_recovery_executor")
+        conn.execute("RELEASE SAVEPOINT migration_v4_recovery_executor")
+        raise
+
+
 _MIGRATION_HANDLERS = {
     2: _migration_topic_evidence_mode,
     3: _migration_stage1_data_foundation,
@@ -1212,6 +1249,7 @@ _MIGRATION_HANDLERS = {
     25: _migration_v4_owner_accounts_tasks,
     26: _migration_v4_image_quality,
     27: _migration_v4_phase4_m1,
+    28: _migration_v4_recovery_executor,
 }
 
 

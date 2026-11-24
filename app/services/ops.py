@@ -15,7 +15,15 @@ from typing import Any
 
 from app.config import settings
 from app.db import connect, json_dump, json_load, row_dict, utc_now
-from app.services import accounts, behavior, content_gate, creator_insights, publishing, run_context
+from app.services import (
+    accounts,
+    behavior,
+    collection,
+    content_gate,
+    creator_insights,
+    publishing,
+    run_context,
+)
 from app.services.metrics import parse_timestamp
 from app.services.publisher import publisher_health
 
@@ -135,6 +143,7 @@ def checkpoints(day: str | None = None, *, now: datetime | None = None) -> list[
     health = publisher_health()
     score = behavior.stability_report(days=1)
     due_tasks = publishing.due_recovery_tasks()
+    overdue_tasks = [item for item in due_tasks if item.get("status") == "overdue"]
     published = [item for item in sessions if item["status"] == "published"]
     unknown = [item for item in sessions if item["status"] == "result_unknown"]
     paused = [
@@ -207,11 +216,13 @@ def checkpoints(day: str | None = None, *, now: datetime | None = None) -> list[
         entry(
             "recover",
             "attention" if (unresolved_failures or due_tasks) else "ok",
-            f"待回收结果任务 {len(due_tasks)} 个；未解决采集失败 {unresolved_failures} 个",
+            f"待回收结果任务 {len(due_tasks)} 个（其中逾期 {len(overdue_tasks)} 个）；"
+            f"未解决采集失败 {unresolved_failures} 个",
             "晚间必须清理失败与缺失字段，否则次日预算会失真"
             if (unresolved_failures or due_tasks)
             else "",
             due_recovery=len(due_tasks),
+            overdue_recovery=len(overdue_tasks),
         ),
         entry(
             "report",
@@ -353,9 +364,19 @@ def daily_report(
                 (report_date,),
             ).fetchall()
         ]
-    collected_runs = [item for item in runs if item["status"] == "completed"]
+    # 采集成功率口径：completed 才算成功；empty（跑完但 0 条）计入分母、不计入成功；
+    # partial_success（抓到一半）必须计入失败，否则成功率会被高估。常量统一取自
+    # collection.py，避免字面量再次漂移。
+    collected_runs = [item for item in runs if item["status"] == collection.RUN_COMPLETED]
     failed_runs = [
-        item for item in runs if item["status"] in {"failed_terminal", "failed_retryable", "partial"}
+        item
+        for item in runs
+        if item["status"]
+        in {
+            collection.RUN_FAILED_TERMINAL,
+            collection.RUN_FAILED_RETRYABLE,
+            collection.RUN_PARTIAL,
+        }
     ]
     published = [item for item in sessions if item["status"] == "published"]
     unknown = [item for item in sessions if item["status"] == "result_unknown"]
@@ -656,7 +677,7 @@ def weekly_review(days: int = 7, *, now: datetime | None = None) -> dict[str, An
                 "SELECT * FROM engagement_predictions WHERE created_at >= ?", (start,)
             ).fetchall()
         ]
-    completed = [item for item in runs if item["status"] == "completed"]
+    completed = [item for item in runs if item["status"] == collection.RUN_COMPLETED]
     evaluated = [item for item in candidates if item["tier"] in {"hot_candidate", "high_value_candidate"}]
     confirmed = [item for item in decisions if item["decision"] == "to_topic"]
     trend_topics = [item for item in topics if item.get("source") == "trend"]

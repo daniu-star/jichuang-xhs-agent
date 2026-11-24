@@ -20,6 +20,7 @@ from app.services.metrics import COUNT_FIELDS, field_status, normalize_timestamp
 from app.services.publisher import (
     cancel_publish,
     confirm_publish,
+    fail_session,
     get_publish_session,
     list_publish_sessions,
     prepare_publish,
@@ -37,6 +38,8 @@ PUBLISH_TERMINAL_STATUSES = content_gate.FINISHED_SESSION_STATUSES
 GRAY_MODES = ("", "readonly", "publish")
 
 UNKNOWN_RESOLUTIONS = ("published", "not_published", "cancelled")
+
+
 
 # V2-1-02：真实发布必须绑定一个身份就绪的目标账号。
 # 身份就绪 = 有平台用户 ID 且状态为 verified/resolved；unverified/unresolved/conflict 都不算。
@@ -168,6 +171,93 @@ RESOLUTION_TARGET_STATUS = {
 
 class PublishError(ValueError):
     """发布流程前置条件或状态不合法。"""
+
+
+# --- 4.6 复盘回收执行器（R4 / S-2）----------------------------------------
+# 状态机只有四态；抓取失败不新增 failed，而是留在 overdue 用 attempts /
+# last_error / next_due_at 表达；重试耗尽或人工放弃才进入 skipped。
+RECOVERY_TASK_STATUSES = ("pending", "overdue", "done", "skipped")
+RECOVERY_OPEN_STATUSES = ("pending", "overdue")
+RECOVERY_SKIP_REASONS = ("no_data", "duplicate", "manual_skip")
+RECOVERY_RETRY_EXHAUSTED = "retry_exhausted"
+
+
+class RecoveryStateError(PublishError):
+    """回收任务当前状态不允许该操作（HTTP 409）。"""
+
+    http_status = 409
+
+
+def _recovery_now(now: datetime | None) -> datetime:
+    return now or datetime.now(timezone.utc)
+
+
+def _recovery_due(row: dict[str, Any]) -> datetime | None:
+    try:
+        return parse_timestamp(row.get("due_at") or "")
+    except (TypeError, ValueError):
+        return None
+
+
+def _recovery_derived(
+    row: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    session_status: str = "",
+    account_id: str = "",
+) -> dict[str, Any]:
+    """派生逾期字段；不落库，避免时间冗余列与状态漂移。"""
+    moment = _recovery_now(now)
+    due = _recovery_due(row)
+    status = str(row.get("status") or "")
+    overdue_seconds = max(0, int((moment - due).total_seconds())) if due else 0
+    is_overdue = (
+        bool(due) and status in RECOVERY_OPEN_STATUSES and due <= moment
+    )
+    if not is_overdue:
+        overdue_seconds = 0
+    overdue_days = overdue_seconds // 86400
+    if overdue_days > 3:
+        reminder_level = "critical"
+    elif overdue_days >= 1:
+        reminder_level = "warning"
+    else:
+        reminder_level = "info"
+    item = dict(row)
+    item.update(
+        {
+            "is_overdue": is_overdue,
+            "overdue_seconds": overdue_seconds,
+            "overdue_days": overdue_days,
+            "reminder_level": reminder_level,
+            "session_status": session_status,
+            "account_id": account_id,
+        }
+    )
+    return item
+
+
+def _recovery_summary(
+    rows: Iterable[dict[str, Any]], *, now: datetime | None = None
+) -> dict[str, Any]:
+    moment = _recovery_now(now)
+    counts = {status: 0 for status in RECOVERY_TASK_STATUSES}
+    oldest_overdue_days = 0
+    critical_overdue = 0
+    for row in rows:
+        status = str(row.get("status") or "")
+        if status in counts:
+            counts[status] += 1
+        item = _recovery_derived(row, now=moment)
+        if item["is_overdue"]:
+            oldest_overdue_days = max(oldest_overdue_days, item["overdue_days"])
+            if item["reminder_level"] == "critical":
+                critical_overdue += 1
+    return {
+        **counts,
+        "oldest_overdue_days": oldest_overdue_days,
+        "critical_overdue": critical_overdue,
+    }
 
 
 # --- 4.4 频率实验 ---------------------------------------------------------
@@ -500,66 +590,85 @@ def prepare(
         raise
     behavior.release_task_lock("publish", account_id, f"pending-{content_job_id}")
     behavior.acquire_task_lock("publish", account_id, session["id"])
-    with connect() as conn:
-        conn.execute(
-            "UPDATE publish_sessions SET mode = ? WHERE id = ?",
-            (mode, session["id"]),
+    # 锁已获取：后续任一步失败都必须显式释放，否则锁会挂到 TTL 到期
+    # （30 分钟），并与全局单活跃闸门联动成死锁。
+    try:
+        with connect() as conn:
+            conn.execute(
+                "UPDATE publish_sessions SET mode = ? WHERE id = ?",
+                (mode, session["id"]),
+            )
+        session["mode"] = mode
+        run_binding = _bind_session_run(session["id"])
+        behavior.log_action(
+            session["id"],
+            "publish",
+            "prepare",
+            "gate_passed",
+            account_id=account_id,
+            target=f"job-{content_job_id}",
+            detail={
+                "content_hash": gate["content_hash"],
+                "slot": slot,
+                "gray_mode": settings.gray_mode,
+                "sandbox": settings.sandbox_publish,
+                "lock": lock,
+                "budget": budget,
+            },
+            run_id=run_binding["run_id"],
+            correlation_id=run_binding["correlation_id"],
         )
-    session["mode"] = mode
-    run_binding = _bind_session_run(session["id"])
-    behavior.log_action(
-        session["id"],
-        "publish",
-        "prepare",
-        "gate_passed",
-        account_id=account_id,
-        target=f"job-{content_job_id}",
-        detail={
-            "content_hash": gate["content_hash"],
-            "slot": slot,
-            "gray_mode": settings.gray_mode,
-            "sandbox": settings.sandbox_publish,
-            "lock": lock,
-            "budget": budget,
-        },
-        run_id=run_binding["run_id"],
-        correlation_id=run_binding["correlation_id"],
-    )
-    LOGGER.info(
-        "发布会话已创建 run_id=%s content_job_id=%s account_id=%s sandbox=%s correlation_id=%s",
-        session["id"],
-        content_job_id,
-        account_id,
-        settings.sandbox_publish,
-        run_binding["correlation_id"],
-        extra={
-            "run_id": run_binding["run_id"],
-            "correlation_id": run_binding["correlation_id"],
-        },
-    )
-    profile = _write_account_binding(session["id"], account_id)
-    session["account_binding"] = {
-        "account_id": binding["account_id"],
-        "bound": binding["bound"],
-        "identity_blockers": binding["blockers"],
-        "reason": binding["reason"],
-        "profile": profile,
-    }
-    session["run_id"] = run_binding["run_id"]
-    session["correlation_id"] = run_binding["correlation_id"]
-    session["slot"] = slot
-    session["frequency_enforced"] = frequency_enforced
-    session["sandbox"] = settings.sandbox_publish
-    session["gray_mode"] = settings.gray_mode
-    security_events.record(
-        "publish_session_started",
-        account_id=account_id,
-        session_id=session["id"],
-        action="prepare",
-        outcome="ok",
-        detail={"job_id": content_job_id, "mode": mode, "publish_form": publish_form},
-    )
-    return session
+        LOGGER.info(
+            "发布会话已创建 run_id=%s content_job_id=%s account_id=%s sandbox=%s correlation_id=%s",
+            session["id"],
+            content_job_id,
+            account_id,
+            settings.sandbox_publish,
+            run_binding["correlation_id"],
+            extra={
+                "run_id": run_binding["run_id"],
+                "correlation_id": run_binding["correlation_id"],
+            },
+        )
+        profile = _write_account_binding(session["id"], account_id)
+        session["account_binding"] = {
+            "account_id": binding["account_id"],
+            "bound": binding["bound"],
+            "identity_blockers": binding["blockers"],
+            "reason": binding["reason"],
+            "profile": profile,
+        }
+        session["run_id"] = run_binding["run_id"]
+        session["correlation_id"] = run_binding["correlation_id"]
+        session["slot"] = slot
+        session["frequency_enforced"] = frequency_enforced
+        session["sandbox"] = settings.sandbox_publish
+        session["gray_mode"] = settings.gray_mode
+        security_events.record(
+            "publish_session_started",
+            account_id=account_id,
+            session_id=session["id"],
+            action="prepare",
+            outcome="ok",
+            detail={"job_id": content_job_id, "mode": mode, "publish_form": publish_form},
+        )
+        return session
+    except BaseException:
+        behavior.release_task_lock("publish", account_id, session["id"])
+        # 会话行已经写库了：不置终态就会永久占用「全局单活跃会话」闸门，
+        # 之后所有发布都会以「已有发布会话正在运行」失败（用户只能重启）。
+        # 收尾统一走 publisher.fail_session()（R3 运行时组的恢复入口），
+        # 保证 error_stage/failure_code 口径与自动恢复完全一致。
+        try:
+            fail_session(
+                session["id"],
+                "发布会话准备失败，已自动关闭，请重新发起发布",
+                stage="prepare",
+                failure_code="prepare_failed",
+            )
+        except Exception:  # noqa: BLE001 - 清理失败不能盖住原始异常
+            LOGGER.warning("发布会话准备失败后置终态也失败：%s", session.get("id"))
+        raise
 
 
 def confirm(
@@ -673,16 +782,13 @@ def confirm_browser_account(session_id: str, creator_name: str) -> dict[str, Any
         raise PublishError("确认的账号与浏览器中登录的账号不一致")
 
     snapshot_path = settings.publish_sessions_dir / session_id / "account_cookies.json"
-    try:
-        snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise PublishError("浏览器还没有保存登录状态，请稍后重试") from None
-    cookies = snapshot.get("cookies") if isinstance(snapshot, dict) else snapshot
-    if not isinstance(cookies, list) or not cookies:
+    # R2-2：会话快照是 DPAPI 密文（v1），统一走 read_cookies 解密，同时兼容
+    # 历史明文快照。文件缺失与解密失败给同一条用户可读提示。
+    cookies = publish_accounts.read_cookies(snapshot_path)
+    if not cookies:
         raise PublishError("浏览器还没有保存登录状态，请稍后重试")
-    avatar = str(
-        (snapshot.get("creator_avatar") if isinstance(snapshot, dict) else "") or ""
-    )
+    meta = publish_accounts.read_cookie_meta(snapshot_path)
+    avatar = str(meta.get("creator_avatar") or "")
     metadata = publish_accounts.save_snapshot(actual, avatar, cookies)
 
     current = _session_account_profile(session)
@@ -695,10 +801,7 @@ def confirm_browser_account(session_id: str, creator_name: str) -> dict[str, Any
         "creator_avatar": avatar,
         "identity_status": "verified",
         "identity_source": "creator_browser",
-        "captured_at": (
-            snapshot.get("captured_at") if isinstance(snapshot, dict) else ""
-        )
-        or utc_now(),
+        "captured_at": meta.get("captured_at") or utc_now(),
         "confirmed_at": utc_now(),
     }
     _write_session_account_profile(session_id, profile)
@@ -842,23 +945,37 @@ def create_recovery_tasks(session_id: str, *, now: datetime | None = None) -> di
     base = parse_timestamp(session["updated_at"] or utc_now())
     moment = now or datetime.now(timezone.utc)
     created: list[dict[str, Any]] = []
+    created_count = 0
     with connect() as conn:
+        stamp = utc_now()
+        before_changes = conn.total_changes
         for hours in RECOVERY_WINDOWS:
             due = (base + timedelta(hours=hours)).isoformat()
             conn.execute(
                 """
                 INSERT INTO publish_recovery_tasks
-                (session_id, window_hours, status, due_at, created_at, updated_at)
-                VALUES (?, ?, 'pending', ?, ?, ?)
+                (session_id, window_hours, status, due_at, next_due_at,
+                 created_at, updated_at)
+                VALUES (?, ?, 'pending', ?, ?, ?, ?)
                 ON CONFLICT(session_id, window_hours) DO NOTHING
                 """,
-                (session_id, hours, due, utc_now(), utc_now()),
+                (session_id, hours, due, due, stamp, stamp),
             )
             created.append({"window_hours": hours, "due_at": due})
+        created_count = conn.total_changes - before_changes
+        tasks = [
+            row_dict(row)
+            for row in conn.execute(
+                "SELECT * FROM publish_recovery_tasks WHERE session_id = ?"
+                " ORDER BY window_hours",
+                (session_id,),
+            ).fetchall()
+        ]
     LOGGER.info(
-        "发布回收任务创建 run_id=%s windows=%s correlation_id=%s",
+        "发布回收任务创建 run_id=%s windows=%s created=%s correlation_id=%s",
         session_id,
         [item["window_hours"] for item in created],
+        created_count,
         run_context.current().correlation_id,
         extra={
             "run_id": str(session_id),
@@ -867,17 +984,28 @@ def create_recovery_tasks(session_id: str, *, now: datetime | None = None) -> di
     )
     return {
         "session_id": session_id,
+        "tasks": tasks,
+        "created_count": created_count,
         "windows": created,
         "pending": len([item for item in created if parse_timestamp(item["due_at"]) > moment]),
     }
 
 
-def list_recovery_tasks(status: str = "", limit: int = 100) -> list[dict[str, Any]]:
+def list_recovery_tasks(
+    status: str = "", limit: int = 100, session_id: str = ""
+) -> list[dict[str, Any]]:
+    """旧版裸数组视图（``?format=legacy``）；``session_id`` 与新版列表同义。"""
     sql = "SELECT * FROM publish_recovery_tasks"
     params: list[Any] = []
+    where: list[str] = []
     if status:
-        sql += " WHERE status = ?"
+        where.append("status = ?")
         params.append(status)
+    if session_id:
+        where.append("session_id = ?")
+        params.append(session_id)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY due_at LIMIT ?"
     params.append(max(1, limit))
     with connect() as conn:
@@ -886,17 +1014,168 @@ def list_recovery_tasks(status: str = "", limit: int = 100) -> list[dict[str, An
 
 
 def due_recovery_tasks(now: datetime | None = None) -> list[dict[str, Any]]:
-    moment = (now or datetime.now(timezone.utc)).isoformat()
+    """到期未闭环任务：pending 已到点，或 status=overdue（可能仍在退避）。"""
+    moment = _recovery_now(now).isoformat()
     with connect() as conn:
         rows = conn.execute(
             """
             SELECT * FROM publish_recovery_tasks
-            WHERE status = 'pending' AND due_at <= ?
+            WHERE status IN ('pending', 'overdue') AND due_at <= ?
             ORDER BY due_at
             """,
             (moment,),
         ).fetchall()
     return [row_dict(row) for row in rows]
+
+
+def get_recovery_task(session_id: str, window_hours: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM publish_recovery_tasks"
+            " WHERE session_id = ? AND window_hours = ?",
+            (session_id, int(window_hours)),
+        ).fetchone()
+    return row_dict(row) if row else None
+
+
+def recovery_list(
+    status: str = "",
+    session_id: str = "",
+    limit: int = 100,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """列表接口的新形状：items + summary；非法状态直接拒绝（不静默返回空）。"""
+    if status and status not in RECOVERY_TASK_STATUSES:
+        raise ValueError(
+            f"status 只支持 {'/'.join(RECOVERY_TASK_STATUSES)}"
+        )
+    sql = (
+        "SELECT t.*, s.status AS session_status, s.account_id AS account_id"
+        " FROM publish_recovery_tasks t"
+        " LEFT JOIN publish_sessions s ON s.id = t.session_id"
+    )
+    params: list[Any] = []
+    where: list[str] = []
+    if status:
+        where.append("t.status = ?")
+        params.append(status)
+    if session_id:
+        where.append("t.session_id = ?")
+        params.append(session_id)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY t.due_at LIMIT ?"
+    params.append(max(1, int(limit)))
+    with connect() as conn:
+        rows = [row_dict(row) for row in conn.execute(sql, tuple(params)).fetchall()]
+        all_rows = [row_dict(row) for row in conn.execute(
+            "SELECT status, due_at FROM publish_recovery_tasks"
+        ).fetchall()]
+    moment = _recovery_now(now)
+    return {
+        "items": [
+            _recovery_derived(
+                row,
+                now=moment,
+                session_status=str(row.get("session_status") or ""),
+                account_id=str(row.get("account_id") or ""),
+            )
+            for row in rows
+        ],
+        "summary": _recovery_summary(all_rows, now=moment),
+    }
+
+
+def scan_due_recovery(now: datetime | None = None) -> dict[str, Any]:
+    """把到点的 pending 任务推进为 overdue；幂等，返回本次推进结果。
+
+    能力边界（R5 口径，勿误读为「自动回收」）：本函数**只做逾期标记**——
+    - 不写 `attempts` / `last_attempt_at` / `last_error`：这三个字段只在
+      `recovery_executor.attempt_recovery()` 真正执行过一次抓取后才写入；
+    - 不抓取任何指标、不写 `publish_outcomes`，因此不会伪造「已回收」；
+    - 真正的抓取只能由人工触发 `POST /api/publish/recovery/{session_id}/{window}/attempt`
+      （且 `JICHUANG_RECOVERY_EXECUTOR` 默认 off；live 通道未接入前 fail-closed）。
+    调度器的 `publish_recovery_scan`（每天 10:00）只调用本函数。
+    """
+    moment = _recovery_now(now)
+    stamp = moment.isoformat()
+    with connect() as conn:
+        pending_total = conn.execute(
+            "SELECT COUNT(*) FROM publish_recovery_tasks WHERE status = 'pending'"
+        ).fetchone()[0]
+        due_rows = conn.execute(
+            """
+            SELECT session_id, window_hours FROM publish_recovery_tasks
+            WHERE status = 'pending' AND due_at <= ?
+            ORDER BY due_at
+            """,
+            (stamp,),
+        ).fetchall()
+        ids = [f"{row['session_id']}:{int(row['window_hours'])}" for row in due_rows]
+        for row in due_rows:
+            # 只改状态：attempts/指标由 attempt_recovery 独占写入，此处绝不触碰。
+            conn.execute(
+                """
+                UPDATE publish_recovery_tasks
+                SET status = 'overdue', updated_at = ?
+                WHERE session_id = ? AND window_hours = ? AND status = 'pending'
+                """,
+                (stamp, row["session_id"], int(row["window_hours"])),
+            )
+    if ids:
+        LOGGER.info("复盘回收扫描：%d 个任务转 overdue", len(ids))
+    return {"checked": int(pending_total), "overdue": len(ids), "ids": ids}
+
+
+def skip_recovery(
+    session_id: str,
+    window_hours: int,
+    reason: str,
+    *,
+    note: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """人工放弃某个回收窗口；已 done 的任务不允许再 skip。"""
+    if int(window_hours) not in RECOVERY_WINDOWS:
+        raise ValueError(f"回收窗口只支持 {RECOVERY_WINDOWS}")
+    if reason not in RECOVERY_SKIP_REASONS:
+        raise ValueError(f"跳过原因只支持 {'/'.join(RECOVERY_SKIP_REASONS)}")
+    moment = _recovery_now(now)
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM publish_recovery_tasks"
+            " WHERE session_id = ? AND window_hours = ?",
+            (session_id, int(window_hours)),
+        ).fetchone()
+        if not row:
+            raise ValueError("回收任务不存在")
+        if str(row["status"]) == "done":
+            raise RecoveryStateError("已完成的回收任务不能跳过")
+        conn.execute(
+            """
+            UPDATE publish_recovery_tasks
+            SET status = 'skipped', skipped_reason = ?, next_due_at = '',
+                updated_at = ?
+            WHERE session_id = ? AND window_hours = ?
+            """,
+            (reason, moment.isoformat(), session_id, int(window_hours)),
+        )
+    if note:
+        LOGGER.info(
+            "复盘回收跳过 run_id=%s window_hours=%s reason=%s note=%s",
+            session_id,
+            window_hours,
+            reason,
+            note,
+        )
+    return {
+        "session_id": session_id,
+        "window_hours": int(window_hours),
+        "status": "skipped",
+        "skipped_reason": reason,
+        "next_due_at": "",
+    }
 
 
 def record_outcome(
@@ -908,6 +1187,7 @@ def record_outcome(
     source_tier: str = "C",
     content_id: str | None = None,
     account_id: str | None = None,
+    resolved_by: str = "manual",
 ) -> dict[str, Any]:
     """写入某回收窗口的互动计数；缺失字段保持 NULL。
 
@@ -974,10 +1254,11 @@ def record_outcome(
         conn.execute(
             """
             UPDATE publish_recovery_tasks
-            SET status = 'done', attempts = attempts + 1, updated_at = ?
+            SET status = 'done', resolved_by = ?, next_due_at = '',
+                updated_at = ?
             WHERE session_id = ? AND window_hours = ?
             """,
-            (now, session_id, window_hours),
+            (resolved_by or "manual", now, session_id, window_hours),
         )
     LOGGER.info(
         "发布回收数据写入 run_id=%s window_hours=%s metrics_source=%s correlation_id=%s",
@@ -1088,6 +1369,8 @@ def session_detail(session_id: str) -> dict[str, Any]:
                 (session_id,),
             ).fetchall()
         ]
+    moment = datetime.now(timezone.utc)
+    tasks = [_recovery_derived(item, now=moment) for item in tasks]
     session_dir = settings.publish_sessions_dir / session_id
     artifacts = (
         sorted(path.name for path in session_dir.iterdir() if path.is_file())

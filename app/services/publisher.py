@@ -4,10 +4,12 @@ import asyncio
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +119,353 @@ def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     temp.replace(path)
 
 
+# --- R3：进行中发布会话的恢复与「全局单活跃」原子插入 ----------------------
+#
+# 全局闸门只靠「库里没有状态属于 ACTIVE 的会话」保证。服务崩溃、服务重启或
+# worker 进程启动失败都会留下 status 仍是 ACTIVE 的行；旧代码没有任何回收机制，
+# 之后每次发布都会 409，用户只能手工改库。这里补两条：
+#   1. recover_stale_sessions()：按可审计的证据把残留行收敛到终态；
+#   2. _insert_active_session()：BEGIN IMMEDIATE + NOT EXISTS 的单语句插入，
+#      把「全局单活跃」做成数据库层原子不变量（不依赖应用层先查后插）。
+#
+# stale 判定证据（按可信度排序，逐条落盘到 data/logs/session-recovery.jsonl）：
+#   a. 本进程登记的 worker 句柄 poll() 仍为 None，或 heartbeat.json 的
+#      pid+token 仍然存活 → 不 stale（「慢」不等于「死」）；
+#   b. payload.json 的 parent_pid+parent_token 仍存活，且属主是另一个进程
+#      → 不 stale（可能是另一个服务实例，不能替它收尾，避免双活）；
+#   c. 属主是当前进程：小于 PREPARE_REGISTRATION_GRACE_SECONDS 视为
+#      prepare 的 INSERT→Popen 窗口，不 stale；超过宽限仍没有 worker 登记
+#      → stale；
+#   d. 属主进程已退出（token 不一致也算退出，防 Windows PID 复用）→ stale；
+#   e. 没有任何 pid 证据时（旧版本会话、payload 丢失）才用时间戳兜底：
+#      心跳超过 STALE_HEARTBEAT_AGE_SECONDS，或会话目录 45 分钟无写入。
+RECOVERY_LOG_FILENAME = "session-recovery.jsonl"
+PREPARE_REGISTRATION_GRACE_SECONDS = 60.0
+STALE_HEARTBEAT_AGE_SECONDS = 180.0
+STALE_SESSION_TIMESTAMP_WINDOW_SECONDS = 45 * 60
+
+
+def _read_json_file(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _seconds_since(value: Any) -> float | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
+
+
+def _session_idle_seconds(session_dir: Path) -> float:
+    latest = 0.0
+    try:
+        for path in session_dir.iterdir():
+            if path.is_file():
+                latest = max(latest, path.stat().st_mtime)
+    except OSError:
+        return 0.0
+    return max(0.0, time.time() - latest) if latest else 0.0
+
+
+def _stale_evidence(
+    row: dict[str, Any], *, grace_seconds: float
+) -> tuple[bool, str, dict[str, Any]]:
+    """判断一条 ACTIVE 会话是否已经残废；返回 (是否 stale, 原因, 证据)。"""
+    session_id = str(row["id"])
+    db_status = str(row["status"])
+    session_dir = _session_dir(session_id)
+    evidence: dict[str, Any] = {"db_status": db_status}
+    if not session_dir.exists():
+        # worker 启动第一件事就是读 payload.json；目录缺失时不可能还有健康 worker。
+        return True, "session_dir_missing", evidence
+    payload = _read_json_file(session_dir / "payload.json")
+    heartbeat = _read_json_file(session_dir / "heartbeat.json")
+    parent_pid = int(payload.get("parent_pid") or 0)
+    parent_token = str(payload.get("parent_token") or "")
+    worker_pid = int(heartbeat.get("pid") or 0)
+    worker_token = str(heartbeat.get("token") or "")
+    evidence.update(
+        {
+            "parent_pid": parent_pid,
+            "worker_pid": worker_pid,
+            "heartbeat_at": str(heartbeat.get("at") or ""),
+        }
+    )
+    registered = _ACTIVE_WORKERS.get(session_id)
+    if registered is not None and registered.poll() is None:
+        return False, "worker_registered_alive", evidence
+    if worker_pid > 0 and proc.alive(worker_pid, worker_token):
+        return False, "worker_heartbeat_pid_alive", evidence
+    if parent_pid > 0 and proc.alive(parent_pid, parent_token):
+        if parent_pid != os.getpid():
+            # 另一个存活的服务进程持有会话：不判 stale，避免两个实例互相收尾。
+            return False, "owner_process_alive_elsewhere", evidence
+        age = _seconds_since(row.get("updated_at") or row.get("created_at"))
+        if age is not None and age < grace_seconds:
+            return False, "prepare_in_flight", evidence
+        return True, "worker_missing_owner_alive", evidence
+    if parent_pid > 0:
+        return True, "owner_process_gone", evidence
+    # 没有属主 pid 证据（旧版本会话 / payload 丢失）时用心跳与时间戳兜底。
+    heartbeat_age = _seconds_since(heartbeat.get("at"))
+    if heartbeat and heartbeat_age is not None and heartbeat_age < STALE_HEARTBEAT_AGE_SECONDS:
+        return False, "heartbeat_fresh", {
+            **evidence,
+            "heartbeat_age_seconds": round(heartbeat_age, 1),
+        }
+    idle_seconds = _session_idle_seconds(session_dir)
+    evidence["session_idle_seconds"] = round(idle_seconds, 1)
+    if idle_seconds >= STALE_SESSION_TIMESTAMP_WINDOW_SECONDS:
+        return True, "no_liveness_evidence", evidence
+    return False, "recent_session_activity", evidence
+
+
+def _recovery_outcome(session_id: str, db_status: str, reason: str) -> dict[str, str]:
+    """把残留会话映射到终态；语义与 worker 自己写 status.json 保持一致。
+
+    关键：库状态是 publishing 说明「发布指令可能已经提交」，恢复只能落到
+    result_unknown（不自动重试、转人工核对）；落到 failed 会让用户误以为可以
+    重发。ready_for_confirmation 尚未提交发布，取消是安全的。
+    """
+    status_payload = _read_json_file(_session_dir(session_id) / "status.json")
+    worker_status = str(status_payload.get("status") or "")
+    if worker_status in content_gate.FINISHED_SESSION_STATUSES:
+        return {
+            "status": worker_status,
+            "message": str(status_payload.get("message") or "工作进程已结束，按最后状态恢复"),
+            "platform_url": str(status_payload.get("platform_url") or ""),
+            "error_stage": str(status_payload.get("error_stage") or "recovery"),
+            "failure_code": str(status_payload.get("failure_code") or ""),
+        }
+    if db_status == "publishing":
+        return {
+            "status": "result_unknown",
+            "message": (
+                "发布指令已提交但结果未确认（服务或工作进程中断）；"
+                "系统不会自动重试，请到创作中心人工核对"
+            ),
+            "platform_url": "",
+            "error_stage": "result_check",
+            "failure_code": "worker_lost_after_publish",
+        }
+    if db_status == "ready_for_confirmation":
+        return {
+            "status": "cancelled",
+            "message": "会话在等待人工确认时中断，发布尚未提交，已自动取消",
+            "platform_url": "",
+            "error_stage": "recovery",
+            "failure_code": "stale_session",
+        }
+    return {
+        "status": "failed",
+        "message": f"发布会话已中断（{reason}），未提交发布，可重新发起",
+        "platform_url": "",
+        "error_stage": "recovery",
+        "failure_code": "stale_session",
+    }
+
+
+def _apply_terminal_state(session_id: str, outcome: dict[str, str]) -> bool:
+    """只在行仍是 ACTIVE 时落终态；返回是否真的更新（并发下可能被人抢先）。"""
+    placeholders = ",".join("?" for _ in ACTIVE_SESSION_STATUSES)
+    with connect() as conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE publish_sessions
+            SET status = ?, message = ?, platform_url = ?,
+                error_stage = ?, failure_code = ?, updated_at = ?
+            WHERE id = ? AND status IN ({placeholders})
+            """,
+            (
+                outcome["status"],
+                outcome["message"],
+                outcome.get("platform_url", ""),
+                outcome.get("error_stage", ""),
+                outcome.get("failure_code", ""),
+                utc_now(),
+                session_id,
+                *ACTIVE_SESSION_STATUSES,
+            ),
+        )
+    return cursor.rowcount > 0
+
+
+def recover_stale_sessions(*, reason: str = "startup", shutdown: bool = False) -> dict[str, Any]:
+    """把崩溃/重启/启动失败留下的进行中会话收敛到终态，释放全局闸门。
+
+    在 lifespan 启动时、关闭时各调用一次，并在每次 prepare_publish() 开头
+    调用（免重启自愈：残留行不必等下一次服务重启）。返回可直接写审计日志的报告。
+    """
+    started = time.time()
+    report: dict[str, Any] = {
+        "at": utc_now(),
+        "reason": reason,
+        "checked": 0,
+        "recovered": [],
+        "live": [],
+        "errors": [],
+        "elapsed_ms": 0,
+    }
+    placeholders = ",".join("?" for _ in ACTIVE_SESSION_STATUSES)
+    with connect() as conn:
+        rows = [
+            row_dict(row)
+            for row in conn.execute(
+                f"""
+                SELECT id, status, message, updated_at, created_at
+                FROM publish_sessions WHERE status IN ({placeholders})
+                ORDER BY created_at ASC
+                """,
+                ACTIVE_SESSION_STATUSES,
+            ).fetchall()
+        ]
+    report["checked"] = len(rows)
+    grace = 0.0 if shutdown else PREPARE_REGISTRATION_GRACE_SECONDS
+    for row in rows:
+        session_id = str(row["id"])
+        try:
+            stale, why, evidence = _stale_evidence(row, grace_seconds=grace)
+        except Exception as exc:  # noqa: BLE001 - 单条判定失败不能阻断整体恢复
+            report["errors"].append(
+                {"session_id": session_id, "error": f"{type(exc).__name__}: {exc}"}
+            )
+            continue
+        if not stale:
+            report["live"].append(
+                {"session_id": session_id, "db_status": row["status"], "reason": why}
+            )
+            continue
+        outcome = _recovery_outcome(session_id, str(row["status"]), why)
+        try:
+            applied = _apply_terminal_state(session_id, outcome)
+        except Exception as exc:  # noqa: BLE001 - 逐条记录，不能把恢复做成静默失败
+            report["errors"].append(
+                {"session_id": session_id, "error": f"{type(exc).__name__}: {exc}"}
+            )
+            continue
+        if not applied:
+            report["live"].append(
+                {
+                    "session_id": session_id,
+                    "db_status": row["status"],
+                    "reason": "concurrently_recovered",
+                }
+            )
+            continue
+        report["recovered"].append(
+            {
+                "session_id": session_id,
+                "db_status": row["status"],
+                "reason": why,
+                "outcome_status": outcome["status"],
+                "evidence": evidence,
+            }
+        )
+    report["elapsed_ms"] = int((time.time() - started) * 1000)
+    _append_cleanup_log(RECOVERY_LOG_FILENAME, report)
+    if report["recovered"] or report["errors"]:
+        print(
+            f"[recovery] reason={reason} checked={report['checked']} "
+            f"recovered={len(report['recovered'])} live={len(report['live'])} "
+            f"errors={len(report['errors'])}",
+            file=sys.stderr,
+        )
+    return report
+
+
+def fail_session(
+    session_id: str,
+    message: str,
+    *,
+    stage: str = "recovery",
+    failure_code: str = "session_failed",
+) -> bool:
+    """把仍在进行中的发布会话置为 failed（幂等），释放全局闸门。
+
+    publishing.prepare() 在 prepare_publish() 成功返回后还有写库、绑定 run、
+    写账号绑定等步骤；这些步骤失败时旧实现只释放账号锁，会话行仍停在 ACTIVE，
+    闸门会被永久占住。该函数为那条失败路径提供统一收尾入口（只需一行调用）。
+    返回 True 表示确实置为终态，False 表示会话不存在或已是终态（幂等）。
+    publish_sessions 表没有 last_error 列，错误文本统一写入 message，
+    并用 error_stage/failure_code 保留结构化定位信息。
+    """
+    placeholders = ",".join("?" for _ in ACTIVE_SESSION_STATUSES)
+    with connect() as conn:
+        cursor = conn.execute(
+            f"""
+            UPDATE publish_sessions
+            SET status = 'failed', message = ?, error_stage = ?, failure_code = ?,
+                updated_at = ?
+            WHERE id = ? AND status IN ({placeholders})
+            """,
+            (message, stage, failure_code, utc_now(), session_id, *ACTIVE_SESSION_STATUSES),
+        )
+    return cursor.rowcount > 0
+
+
+def _insert_active_session(
+    *,
+    session_id: str,
+    content_job_id: int,
+    image_paths: str,
+    message: str,
+    content_hash: str,
+    version_id: str | None,
+    experiment_id: str | None,
+    asset_manifest_json: str,
+    publish_form: str,
+) -> bool:
+    """原子插入进行中会话：BEGIN IMMEDIATE 先拿写锁，再执行 NOT EXISTS。
+
+    不用「先 SELECT 查闸门、再 INSERT」两段式：两个并发 prepare 都能看到
+    「没有活跃会话」，然后各自插入。WAL 模式下即使 INSERT...SELECT 自带读，
+    也必须在 BEGIN IMMEDIATE 事务里做——另一个连接在旧快照上升级写锁会得到
+    SQLITE_BUSY_SNAPSHOT，而不是普通锁等待。返回 False 表示已有活跃会话，
+    未插入任何行。
+    """
+    now = utc_now()
+    placeholders = ",".join("?" for _ in ACTIVE_SESSION_STATUSES)
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            f"""
+            INSERT INTO publish_sessions
+            (id, content_job_id, status, image_paths, message, created_at, updated_at,
+             content_hash, version_id, experiment_id, asset_manifest_json, publish_form)
+            SELECT ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM publish_sessions WHERE status IN ({placeholders})
+            )
+            """,
+            (
+                session_id,
+                content_job_id,
+                image_paths,
+                message,
+                now,
+                now,
+                content_hash,
+                version_id,
+                experiment_id,
+                asset_manifest_json,
+                publish_form,
+                *ACTIVE_SESSION_STATUSES,
+            ),
+        )
+        inserted = cursor.rowcount == 1
+        conn.commit()
+    return inserted
+
+
 def publisher_health() -> dict[str, Any]:
     cookie = settings.xhs_cookies
     cookie_names = {
@@ -174,6 +523,10 @@ def prepare_publish(
 ) -> dict[str, Any]:
     from app.services.content_gate import evaluate, record_gate_result
 
+    # R3：服务崩溃/重启或上次 prepare 失败会留下 ACTIVE 行；先自愈再查闸门，
+    # 否则本次发布会一直 409，而用户不一定愿意重启服务。
+    recover_stale_sessions(reason="prepare")
+
     health = publisher_health()
     if not health["playwright_installed"]:
         raise RuntimeError("Playwright 尚未安装")
@@ -200,18 +553,6 @@ def prepare_publish(
 
     job = get_job(content_job_id)
     assets = list_assets(content_job_id)
-    with connect() as conn:
-        placeholders = ",".join("?" for _ in ACTIVE_SESSION_STATUSES)
-        active = conn.execute(
-            f"""
-            SELECT id FROM publish_sessions
-            WHERE status IN ({placeholders})
-            ORDER BY created_at DESC LIMIT 1
-            """,
-            ACTIVE_SESSION_STATUSES,
-        ).fetchone()
-        if active:
-            raise RuntimeError(f"已有发布会话正在运行：{active['id']}")
     session_id = uuid.uuid4().hex
     session_dir = _session_dir(session_id)
     session_dir.mkdir(parents=True, exist_ok=False)
@@ -248,41 +589,56 @@ def prepare_publish(
     }
     _atomic_json(session_dir / "payload.json", payload)
     experiment = gate.get("experiment") or {}
-    now = utc_now()
-    with connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO publish_sessions
-            (id, content_job_id, status, image_paths, message, created_at, updated_at,
-             content_hash, version_id, experiment_id, asset_manifest_json, publish_form)
-            VALUES (?, ?, 'starting', ?, '正在启动专用发布浏览器', ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                session_id,
-                content_job_id,
-                json_dump([item["path"] for item in assets]),
-                now,
-                now,
-                gate["content_hash"],
-                gate.get("version_id"),
-                experiment.get("id"),
-                json_dump(gate["assets"]["manifest"]),
-                publish_form,
-            ),
-        )
+    inserted = _insert_active_session(
+        session_id=session_id,
+        content_job_id=content_job_id,
+        image_paths=json_dump([item["path"] for item in assets]),
+        message="正在启动专用发布浏览器",
+        content_hash=gate["content_hash"],
+        version_id=gate.get("version_id"),
+        experiment_id=experiment.get("id"),
+        asset_manifest_json=json_dump(gate["assets"]["manifest"]),
+        publish_form=publish_form,
+    )
+    if not inserted:
+        # 并发下另一个 prepare 抢先拿到闸门：清掉本次会话目录，避免遗留空目录。
+        shutil.rmtree(session_dir, ignore_errors=True)
+        raise RuntimeError("已有发布会话正在运行")
+
     log_dir = settings.data_dir / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     stdout = (log_dir / f"publish-{session_id}.out.log").open("a", encoding="utf-8")
     stderr = (log_dir / f"publish-{session_id}.err.log").open("a", encoding="utf-8")
     creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    process = subprocess.Popen(
-        [sys.executable, "-m", "app.publish_worker", session_id],
-        cwd=settings.root,
-        stdout=stdout,
-        stderr=stderr,
-        creationflags=creation_flags,
-        close_fds=True,
-    )
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "app.publish_worker", session_id],
+            cwd=settings.root,
+            stdout=stdout,
+            stderr=stderr,
+            creationflags=creation_flags,
+            close_fds=True,
+        )
+    except BaseException:
+        # 进程根本没起来：会话行已 INSERT 为 ACTIVE，必须立刻释放闸门，
+        # 否则之后每次发布都会 409。收尾自身失败不能掩盖原始异常。
+        try:
+            fail_session(
+                session_id,
+                "专用发布浏览器启动失败，未提交发布，可重试",
+                stage="startup",
+                failure_code="worker_spawn_failed",
+            )
+        except Exception:  # noqa: BLE001 - 收尾失败只记录，原始异常优先
+            print(
+                f"[publish] 启动失败后置失败态失败：{session_id}",
+                file=sys.stderr,
+            )
+        finally:
+            stdout.close()
+            stderr.close()
+        shutil.rmtree(session_dir, ignore_errors=True)
+        raise
     _ACTIVE_WORKERS[session_id] = process
     return get_publish_session(session_id)
 
