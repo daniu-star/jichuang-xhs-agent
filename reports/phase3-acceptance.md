@@ -5,6 +5,9 @@
 - 原则：不改变阶段一素材合规、阶段二账号隔离与默认人工发布；真实发布仍未开启
 - 提交：`a58cfaf feat: 阶段三整篇多图视觉学习与分镜质量评估`
 
+> **口径更新（2026-11-24, R13）**：本项目已按用户决策移除 AI 生成内容标识（R6 删代码、R13 删 `content_assets.has_ai_label` 列，schema 29）。本文以下涉及“AI 标识 / has_ai_label / 标识检查单”的表述均为历史快照，不代表当前口径；当前口径见 `README.md` 与 `交付包说明.md`。
+
+
 ## 1. 交付内容
 
 | 需求 | 实现 |
@@ -15,7 +18,7 @@
 | 模型与容错 | sunburst 主、flare/2.6 兜底；逐图 n=1；单图失败写入 errors 不阻塞其余；返回每图耗时与模型 |
 | 质量评估 | 新增 `image_quality.py`：role_fit/realism/text_accuracy/no_repeat_selfie/no_fake_ui，五项均分 0—100；支持人工 1—10 分 |
 | 单图重生成 | `POST /api/jobs/{id}/images/regenerate`，按 index/role 重建单张并替换；旧图保留待清理 |
-| 素材衔接 | 生成结果写 `content_assets`，自动 selected/第一张封面/按角色 position；全部 AI 标识 |
+| 素材衔接 | 生成结果写 `content_assets`，自动 selected/第一张封面/按角色 position；全部 AI 标识 |（历史快照，已失效：见文件头口径更新）
 
 ## 2. 数据库与接口
 
@@ -40,7 +43,7 @@
 - 任务：job 16，`build_set(..., count=9, style="实拍质感")`，逐图 `n=1`。
 - 结果：**9/9 成功，0 errors**，全部 `openai/gpt-image-2.5-sunburst`，1024×1536。
 - 单图耗时：36.0—63.8 秒；首轮总耗时约 **396 秒**；4 张重生成另加 **164.2 秒**；UI/接口均显示单图与总耗时。
-- 素材：9 张 selected、position 0—8、封面第一张、全部 AI 标识。
+- 素材：9 张 selected、position 0—8、封面第一张、全部 AI 标识。（历史快照，已失效：见文件头口径更新）
 - 质量评分（五项均分）：
 
 | 角色 | 文件 | 分数 | role_fit | realism | no_repeat_selfie | 主要问题 |
@@ -69,7 +72,7 @@
 | process | `gen-01-33.png` / #55 | 95 | 92 | 88 | 肩后俯拍拇指拖滑杆，屏幕轻微虚化，焦点在手指/边框；仍有 UI 虚焦、拇指略僵 |
 
 - 最终选中 9 张并重排：45 cover 96 / 33 result 96 / 34 detail 71 / 54 detail2 95 / 36 detail3 70 / 55 process 95 / 44 compare 94 / 39 checklist 92 / 40 cta 97。
-- 均分 **89.56**，role_fit≥80 为 **7/9**；全部 `has_ai_label=1`。旧图 32/42/43 已 unselected 并清理，未选候选图一并清理。
+- 均分 **89.56**，role_fit≥80 为 **7/9**；全部 `has_ai_label=1`。旧图 32/42/43 已 unselected 并清理，未选候选图一并清理。（历史快照，已失效：见文件头口径更新）
 - 剩余弱项：detail 71、detail3 70（role_fit 均为 72），未在本轮改动；严格“角色符合 8/9”只差 1 张，但 detail/detail3 仍需继续迭代。
 - 本轮候选与评分均为 AI 评估，不代表人工终审；真实发布前仍需人工抽查。
 
@@ -86,7 +89,7 @@
 | 中文叠字无乱码/不遮脸/≤4 行 | 通过 | 本地 Pillow 叠字最多 4 行；首轮 process 的 56 分来自画面内 AI 报纸伪文字，重生成后已消除 |
 | 总耗时/单图耗时可见 | 通过 | 396s / 36—64s，UI 展示 |
 | 单张失败不影响其余 | 通过 | 逐图异常隔离，测试覆盖 |
-| 全部 AI 标识 | 通过 | 9/9 `has_ai_label=1` |
+| 全部 AI 标识 | 通过 | 9/9 `has_ai_label=1` |（历史快照，已失效：见文件头口径更新）
 
 **结论：阶段三主链路已可用，达到“能生成一组 9 张角色图并评估/重生成”的目标；三角色定向迭代后均分 89.56、role_fit≥80 为 7/9，cover/detail2/process 均已达到 90 分以上。严格“角色符合 8/9”仍差 1 张（detail 71、detail3 70），AI 水印与局部真实感仍需继续迭代。**
 

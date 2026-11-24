@@ -158,7 +158,7 @@ Gemini 与 ChatGPT 使用各自独立的持久化浏览器目录。默认可从�
 - 上游声明仅供学习交流并禁止商业化，本项目也按个人自用边界运行；
 - 不绕过验证码，不做高并发、养号、批量账号或自动评论；
 - `ENABLE_XHS_PUBLISH` 必须显式开启；自动点击发布还额外受 `JICHUANG_ALLOW_AUTO_PUBLISH` 控制，默认 `false`；
-- 发布账号 Cookie 落盘前会用 Windows DPAPI 加密（解密失败即拒绝使用，fail-closed），不以明文写入应用数据库、发布任务或日志；但 **`data/publish_accounts/*/cookies.json` 与 `data/publish_sessions/*/account_cookies.json` 下可能残留升级前的历史明文文件**（当前本机 11 个，0 个密文），需按「已知限制与运维前置」用 `scripts/encrypt_stored_cookies.py` 迁移；
+- 发布账号 Cookie 落盘前会用 Windows DPAPI 加密（解密失败即拒绝使用，fail-closed），不以明文写入应用数据库、发布任务或日志；升级前的历史明文凭证已在本机迁移为密文：迁移前 10 个明文（`data/publish_accounts/*/cookies.json` 2 个 + `data/publish_sessions/*/account_cookies.json` 8 个）+ 2 个已加密，迁移后 0 个明文、12 个全部为 DPAPI 密文，`scripts/migrate_cookies.py --dry-run` 复检 0 明文（口径与运维步骤见「已知限制与运维前置」的 Cookie 与密钥存储）；
 - Playwright 不使用日常 Chrome 配置，而使用 `data/browser-profile` 独立目录；
 - 自动化过程中出现验证码、登录失效或页面结构变化时停止，不尝试绕过。
 
@@ -262,7 +262,7 @@ python scripts\ui_smoke.py
 | V2 阶段 0 | `验收记录/V2_阶段0_基线治理.md`（健康/就绪、访问边界、环境契约、迁移与备份、资源清理） |
 | V2 阶段 1 | `验收记录/V2_阶段1_账号与内容契约.md`（账号身份、发布绑定、回收约束、复制检测、热点双窗口） |
 
-指标定义统一在 `数据口径字典.md`；`SCHEMA_VERSION` 当前为 **28**，迁移只做增量
+指标定义统一在 `数据口径字典.md`；`SCHEMA_VERSION` 当前为 **29**（R13 已落地：移除 `content_assets.has_ai_label`，schema_migrations 28→29），迁移只做增量
 （`ALTER TABLE ADD COLUMN` / 新建表 / 必要时重建），迁移前自动备份，失败即中止且库不改动。
 
 ## V2 加固（阶段 0 / 阶段 1）
@@ -364,14 +364,16 @@ API 文档在 <http://127.0.0.1:8765/docs>。
 ### Cookie 与密钥存储
 
 - API Key 与发布账号 Cookie 落盘前都走 Windows DPAPI；DPAPI 不可用时写入直接失败（fail-closed），不会退回明文，也不会用可逆编码冒充加密。DPAPI 密文绑定当前 Windows 用户与本机：**换机或换用户后无法解密，需要重新填写 API Key、重新登录发布账号**。非 Windows 平台没有等价的本机密钥，当前实现一律 fail-closed（加密/解密都拒绝），不支持在 macOS/Linux 上保存凭据。
-- **历史遗留**：升级前写入的 `data/publish_accounts/*/cookies.json`（3 个）与
-  `data/publish_sessions/*/account_cookies.json`（8 个）仍是明文，共 11 个文件，需要迁移。
-- 迁移步骤（停服后执行；脚本只打印文件名，不打印 Cookie 值）：
+- **本机现状（R13）**：升级前的历史明文凭证已迁移为 DPAPI 密文。迁移前口径：12 个凭证文件中 10 个明文（`data/publish_accounts/*/cookies.json` 2 个 + `data/publish_sessions/*/account_cookies.json` 8 个）、2 个已加密；迁移后口径：0 个明文、12 个全部加密，复检 `scripts/migrate_cookies.py --dry-run --json` 的 `plaintext_files` 为 0、`failed` 为 0。迁移前自动备份在 `data/credential_backups/20261124T104828444658Z/`（`backup-manifest.json` + `publish_accounts/` + `publish_sessions/`），可用 `--restore-latest` 回滚。
+- **新部署 / 换机**：首次启动前必须**停服**执行迁移（旧实例、旧代码在线时会再次写回明文，必须先停旧实例）。迁移脚本为 `scripts/migrate_cookies.py`（只打印文件名，不打印 Cookie 值）：
 
 ```powershell
-python scripts\encrypt_stored_cookies.py --dry-run   # 先看清单
-python scripts\encrypt_stored_cookies.py --apply     # 停服后执行
+python scripts\migrate_cookies.py --dry-run          # 先看清单（默认行为）
+python scripts\migrate_cookies.py --apply            # 停服后执行，写前自动备份
+python scripts\migrate_cookies.py --restore-latest   # 需要回滚时执行（先校验 SHA256）
 ```
+
+- 换机 / 换用户后 DPAPI 无法解密，需要重新填写 API Key 并重新登录发布账号；已加密文件可用 `--rewrite` 重加密。
 
 - 可验证方式：`pytest -q tests/test_cookie_at_rest.py`。
 
@@ -401,7 +403,7 @@ python scripts\encrypt_stored_cookies.py --apply     # 停服后执行
 - 判据：`classification=profile_in_use`；底层是 Chromium `exitCode=21`（`CHROME_RESULT_CODE_PROFILE_IN_USE`），通常是同账号上一场发布会话仍持有 `browser-profile`。
 - 产品行为：在**累计最多 15s** 的等待窗口内轮询 profile 锁释放（每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。（常量：`LAUNCH_PROFILE_IN_USE_ATTEMPTS=3`、`LAUNCH_PROFILE_WAIT_SECONDS=15.0`、`LAUNCH_PROFILE_WAIT_POLL_SECONDS=0.5`。）
 - 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
-- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复并有 **911 passed / 0 failed 串行全量**自测（R12 证据跑 `pytest -q` 686.79s）；但不代表启动失败不会再发生。并行 `-n 4` 仍有未知 flaky（R12 已如实登记，见 `loop/rounds/R12/qa.md`）。
+- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复。R12 收尾提交 `61f4009`（UI 脚手架退出时还原被改写的全局 settings，并行 flake 定因）之后：串行全量 **912 passed / 0 failed**（`pytest -q`，637.80s）；并行 `pytest -n 4 --dist loadscope` 已**两连跑全绿**（`912 passed in 284.28s` 与 `267.20s`，证据 `/d/tmp/r12_a_evidence.log`）。曾观察到一次 playwright 同步栈卡死，**未取得独立定因、修复后未复现**；但不代表启动失败不会再发生。
 
 **2. 其它启动失败**
 
