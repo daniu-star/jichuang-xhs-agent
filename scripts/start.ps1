@@ -59,10 +59,15 @@ if ($python.Hint) {
 }
 Write-Host "[信息] 使用解释器：$($python.Path)（$($python.Source)）" -ForegroundColor Cyan
 
-& $python.Path "scripts\preflight.py"
+# R13（评测组 H 项）：以前这里没带 --block-on-fail，preflight 默认只报告，
+# 于是"启动前检查"实际不拦任何问题（有阻塞项也照样启动）。现在带上门禁：
+# 存在阻塞项时 preflight 退出码 2，启动中止。
+& $python.Path "scripts\preflight.py" --block-on-fail
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[错误] 启动前检查未通过，服务未启动。" -ForegroundColor Red
-    Write-Host "       请运行 scripts\doctor.ps1 查看详细原因。" -ForegroundColor Red
+    Write-Host "       详情：`"$($python.Path)`" scripts\preflight.py --block-on-fail" -ForegroundColor Red
+    Write-Host "       表结构落后：`"$($python.Path)`" scripts\migrate_db.py" -ForegroundColor Red
+    Write-Host "       其它原因：scripts\doctor.ps1" -ForegroundColor Red
     exit $LASTEXITCODE
 }
 
