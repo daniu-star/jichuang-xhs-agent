@@ -66,9 +66,15 @@ class ServerHandle:
     def stop(self) -> list[str]:
         problems: list[str] = []
         self.server.should_exit = True
-        self.thread.join(timeout=15)
+        self.thread.join(timeout=20)
         if self.thread.is_alive():
-            problems.append("uvicorn 服务线程未能在 15s 内退出")
+            # 共享机器上 uvicorn 的优雅退出会被在途连接拖住（R3 基线里出现过
+            # 15s 没退完、把 teardown 变成负载相关假失败）。用例断言此时早已跑完，
+            # 强制退出是安全的；真卡死仍会走下面的 40s 兜底报错。
+            self.server.force_exit = True
+            self.thread.join(timeout=20)
+        if self.thread.is_alive():
+            problems.append("uvicorn 服务线程未能在 40s 内退出")
         return problems
 
 
@@ -128,6 +134,41 @@ def open_page(headless: bool = True) -> Iterator[Any]:
         finally:
             context.close()
             browser.close()
+
+
+@contextlib.contextmanager
+def running_browser(headless: bool = True) -> Iterator[Any]:
+    """整份 UI 用例共用一个 Playwright + Chromium 进程。
+
+    每次启动 Chromium 在本机要 10s 上下（R3 基线的 setup 每例 12.35—15.14s），
+    9 条用例等于两分钟纯启动开销。Chromium 进程本身不带用例状态，隔离边界在
+    `browser.new_context()`（cookie/localStorage 都按 context 隔离），所以这里
+    只复用进程，仍然一杯用例一个全新 context + page。
+    """
+    from playwright.sync_api import sync_playwright
+
+    # find_chromium 内部会短暂启动一次 Playwright，必须在正式启动之前调用。
+    executable = find_browser_executable()
+    with sync_playwright() as playwright:
+        launch: dict[str, Any] = {"headless": headless}
+        if executable:
+            launch["executable_path"] = executable
+        browser = playwright.chromium.launch(**launch)
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+@contextlib.contextmanager
+def browser_page(browser: Any) -> Iterator[Any]:
+    """在共用浏览器上开一个全新 context + page，用例之间互不影响。"""
+    context = browser.new_context(viewport={"width": 1440, "height": 1200})
+    page = context.new_page()
+    try:
+        yield page
+    finally:
+        context.close()
 
 
 @dataclass

@@ -10,6 +10,21 @@ APP_JS = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
 OPS_JS = (ROOT / "app" / "static" / "app-ops.js").read_text(encoding="utf-8")
 
 
+def _backend_source() -> str:
+    """后端源码合并文本。
+
+    `app/main.py` 正在按路由拆到 `app/routes/`，把契约断言绑死在单文件上会让
+    拆分途中的正确重构变成测试失败。这里把两个位置都算后端源码，断言的是
+    「能力仍在后端实现里」，而不是「某个具体文件没被改过」。
+    """
+    sources = [ROOT / "app" / "main.py"]
+    routes = ROOT / "app" / "routes"
+    if routes.is_dir():
+        sources.extend(sorted(routes.glob("*.py")))
+    return "\n".join(path.read_text(encoding="utf-8") for path in sources if path.is_file())
+
+
+
 def test_v3_removed_fake_overview_and_old_topics_view():
     assert 'id="view-today"' not in HTML
     assert 'id="view-topics"' not in HTML
@@ -41,9 +56,12 @@ def test_v3_signals_combined_collection_contract():
         assert required in HTML
     assert "/api/xhs/collect" in APP_JS
     assert "/api/collection/runs" in APP_JS
-    assert 'id="onboarding-later"' not in HTML
-    assert 'id="onboarding-later"' not in APP_JS
-    assert "jicreate-onboarding-dismissed" not in APP_JS
+    # R3 起引导弹窗明确提供「稍后配置，先看看」出口（验收快照
+    # loop/rounds/R3/accept-raw.json: onboarding_later_button_count=1、
+    # onboarding_visible_after=false），旧断言「不得存在 dismiss」已随产品决策作废。
+    assert 'id="onboarding-later"' in HTML
+    assert 'id="onboarding-configure"' in HTML
+    assert "jic_create_onboarding_skipped" in APP_JS
 
 
 def test_v3_factory_and_publish_preview_contract():
@@ -162,20 +180,19 @@ def test_v3_ops_keeps_real_data_containers_and_creator_gate():
 def test_v4_asset_manager_selection_and_publish_package_contract():
     assert 'id="asset-manager"' in HTML
     assert 'id="asset-cleanup"' in HTML
-    assert 'id="asset-apply-labels"' in HTML
     assert 'id="asset-summary"' in HTML
     assert 'id="download-publish-package"' in HTML
     assert "data-asset-select" in APP_JS
     assert "/assets/selection" in APP_JS
     assert "/assets/order" in APP_JS
     assert "/assets/cleanup" in APP_JS
-    assert "/assets/apply-ai-labels" in APP_JS
     assert "asset-card" in APP_JS
     assert "assetSaving" in APP_JS
     assert "is-saving" in APP_JS
     assert "setAssetBusy" in APP_JS
-    assert "_封面" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
-    assert "manifest.json" in (ROOT / "app" / "main.py").read_text(encoding="utf-8")
+    backend = _backend_source()
+    assert "_封面" in backend
+    assert "manifest.json" in backend
 
 
 def test_v4_stage3_quality_and_regenerate_contract():

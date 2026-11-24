@@ -1507,9 +1507,6 @@ body .module-toolbar > div:first-child > span { font-size: 11px; }
 .asset-card-actions { display: flex; flex-wrap: wrap; gap: 3px 8px; padding: 2px 8px 6px; }
 .asset-card-actions button { padding: 2px 0; font-size: 10px; }
 .asset-card-actions button:disabled { opacity: .38; cursor: default; }
-.asset-ai-tag { display: block; margin: 0 8px 8px; padding: 3px 6px; border-radius: 2px; font-size: 9px; text-align: center; }
-.asset-ai-tag.ok { color: #9fd7bd; background: rgba(88,170,133,.13); }
-.asset-ai-tag.warn { color: #e7c47a; background: rgba(210,164,72,.13); }
 .asset-thumb { margin: 0; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--surface-3); }
 .asset-thumb img { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; }
 .asset-thumb figcaption { padding: 4px 6px; color: var(--paper-faint); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1593,3 +1590,34 @@ body .module-toolbar > div:first-child > span { font-size: 11px; }
 .login-account-row select { min-width:0; }
 .login-account-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .login-account-actions .form-hint { margin:0; font-size:10px; }
+
+/* 未配置 Key 的常驻提示：onboarding 可跳过后，主界面仍留一个可操作入口 */
+.config-hint { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; justify-content:space-between; padding:10px 14px; margin:0 0 18px; border:1px dashed var(--amber); border-radius:4px; background:rgba(0,0,0,.18); font-size:12px; }
+.config-hint strong { display:block; margin-bottom:2px; color:var(--amber); font-size:12px; font-weight:600; }
+.config-hint span { color:var(--paper-dim); }
+.config-hint-actions { display:flex; gap:8px; align-items:center; flex-shrink:0; }
+.config-hint-actions .primary-button { min-height:30px; padding:0 12px; font-size:12px; }
+.onboarding-actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:14px; }
+
+/* 空态里的下一步动作：空列表不再只是一句"暂无" */
+.empty-actions { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px; }
+.empty-actions .primary-button { min-height:32px; padding:0 14px; font-size:12px; }
+.empty-actions .text-button { font-size:12px; }
+
+/* 回收任务逾期：逾期徽标与到期时间用告警色，别只给一串原始 UTC */
+.tag.overdue { border-color:var(--danger); color:var(--danger); }
+.recovery-overdue { color:var(--danger); font-weight:600; }
+
+/* 发布结果卡：四个终态各自说清「发了没发 / 下一步」，兜底分支不再出现与结果矛盾的文案 */
+.publish-outcome { margin:10px 0 2px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--surface-2); }
+.publish-outcome.hidden { display:none; }
+.publish-outcome.ok { border-color:var(--sage); }
+.publish-outcome.warn { border-color:var(--amber); }
+.publish-outcome.error { border-color:var(--danger); }
+.publish-outcome-body b { font-size:13px; }
+.publish-outcome.ok .publish-outcome-body b { color:var(--sage); }
+.publish-outcome.warn .publish-outcome-body b { color:var(--amber); }
+.publish-outcome.error .publish-outcome-body b { color:var(--danger); }
+.publish-outcome-body p { margin:6px 0 0; font-size:12px; line-height:1.6; color:var(--paper-dim); }
+.publish-outcome-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+.publish-outcome-actions .primary-button { min-height:30px; padding:0 12px; font-size:12px; }

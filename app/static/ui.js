@@ -206,14 +206,19 @@
     });
     var html = "";
     Object.keys(groups).forEach(function (group) {
-      html += '<div class="ui-palette-group">' + group + "</div>";
+      html += '<div class="ui-palette-group" role="presentation">' + group + "</div>";
       groups[group].forEach(function (cmd) {
         var index = palette.filtered.indexOf(cmd);
-        html += '<div class="ui-palette-item" role="option" data-index="' + index + '" aria-selected="' + (index === palette.selected) + '">' + (cmd.icon ? UI.icon(cmd.icon, 16) : "") + "<span>" + cmd.title + "</span><small>" + (cmd.hint || "") + "</small></div>";
+        html += '<div class="ui-palette-item" role="option" id="ui-palette-opt-' + index + '" data-index="' + index + '" aria-selected="' + (index === palette.selected) + '">' + (cmd.icon ? UI.icon(cmd.icon, 16) : "") + "<span>" + escapeHtml(cmd.title) + "</span><small>" + escapeHtml(cmd.hint || "") + "</small></div>";
       });
     });
     if (!palette.filtered.length) html = '<div class="ui-palette-empty">没有匹配的命令。试试「发布」「选题」或视图名。</div>';
     list.innerHTML = html;
+    // 屏幕阅读器靠 aria-activedescendant 播报当前高亮项，必须随上下键同步。
+    if (palette.input) {
+      if (palette.filtered.length) palette.input.setAttribute("aria-activedescendant", "ui-palette-opt-" + palette.selected);
+      else palette.input.removeAttribute("aria-activedescendant");
+    }
     var current = list.querySelector('[aria-selected="true"]');
     if (current && current.scrollIntoView) current.scrollIntoView({ block: "nearest" });
   }
@@ -237,6 +242,7 @@
       palette.node.hidden = false;
       var existingInput = palette.node.querySelector("input");
       existingInput.value = "";
+      existingInput.setAttribute("aria-expanded", "true");
       palette.filtered = palette.commands.slice();
       palette.selected = 0;
       paletteRender();
@@ -255,8 +261,15 @@
     input.type = "search";
     input.placeholder = "搜索视图、动作或任务…";
     input.setAttribute("aria-label", "搜索命令");
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-expanded", "true");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", "ui-palette-listbox");
+    input.setAttribute("autocomplete", "off");
     var list = el("div", "ui-palette-list");
     list.setAttribute("role", "listbox");
+    list.id = "ui-palette-listbox";
+    list.setAttribute("aria-label", "命令结果");
     panel.appendChild(input);
     panel.appendChild(list);
     backdrop.appendChild(panel);
@@ -302,6 +315,7 @@
     close: function () {
       if (!palette.node) return;
       palette.node.hidden = true;
+      if (palette.input) palette.input.setAttribute("aria-expanded", "false");
       if (palette.trap) palette.trap();
       unlockScroll();
       if (palette.lastFocus && palette.lastFocus.focus) palette.lastFocus.focus();
@@ -452,6 +466,139 @@
     var initial = root.querySelector("[data-tab].is-active") || buttons[0];
     if (initial) activate(initial.dataset.tab);
   };
+
+  /* ---- 共享请求层与四态（app.js / app-calendar.js 复用；app-ops.js 内有等价实现）----
+     约定：
+     - 所有接口经 UI.request 取数：15s 超时 + AbortController，非 2xx 抛出带 path/status/detail 的错误；
+     - 每个异步容器只有 loading / empty / error / ok 四态，data-state 可供测试与人工验收定位；
+     - error 必须展示失败的接口、后端 detail 与「重试」，empty 必须说明怎样才能拿到数据；
+     - 本层只拼装载具结构，业务文本一律经 escapeHtml 或 textContent 写入。 */
+  var API_TIMEOUT_MS = 15000;
+  var STATE_LABELS = { loading: "加载中", empty: "空态", error: "加载失败" };
+  var stateRetry = Object.create(null);
+
+  // 全站唯一的 HTML 转义实现；app.js 的 escapeHtml/escapeAttr 都委托到这里。
+  function escapeHtml(value) {
+    return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+  UI.escapeHtml = escapeHtml;
+
+  UI.apiError = function (path, status, detail) {
+    var error = new Error(path + " 请求失败（" + (status || "网络") + "）：" + detail);
+    error.name = "ApiError";
+    error.path = path;
+    error.status = status;
+    error.detail = detail;
+    return error;
+  };
+
+  UI.request = function (path, options) {
+    options = options || {};
+    var timeoutMs = options.timeoutMs || API_TIMEOUT_MS;
+    var init = {};
+    Object.keys(options).forEach(function (key) {
+      if (key !== "timeoutMs") init[key] = options[key];
+    });
+    var headers = {};
+    if (!(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
+    init.headers = Object.assign(headers, options.headers || {});
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = null;
+    var viewSignal = options.signal || null;
+    var onViewAbort = null;
+    if (controller) {
+      init.signal = controller.signal;
+      timer = setTimeout(function () { controller.abort("timeout"); }, timeoutMs);
+      // 外部 signal（如切页取消）：与超时共用一个 controller，便于把"取消"和"超时"分开报错。
+      if (viewSignal) {
+        onViewAbort = function () { controller.abort("cancelled"); };
+        if (viewSignal.aborted) onViewAbort();
+        else viewSignal.addEventListener("abort", onViewAbort, { once: true });
+      }
+    }
+    function cleanup() {
+      if (timer) clearTimeout(timer);
+      if (viewSignal && onViewAbort) viewSignal.removeEventListener("abort", onViewAbort);
+    }
+    return fetch(path, init).then(function (response) {
+      return response.text().then(function (raw) {
+        var body = null;
+        if (raw) { try { body = JSON.parse(raw); } catch (error) { body = null; } }
+        var detail = (body && (body.detail || body.message)) || (raw ? raw.slice(0, 300) : "");
+        if (!response.ok) {
+          throw UI.apiError(path, response.status, String(detail || response.statusText || "后端没有返回错误说明"));
+        }
+        return body === null ? {} : body;
+      });
+    }).then(function (data) {
+      cleanup();
+      return data;
+    }, function (error) {
+      cleanup();
+      if (error && error.name === "ApiError") throw error;
+      if (controller && controller.signal.reason === "cancelled") {
+        var cancelled = UI.apiError(path, 0, "请求已取消（已切换视图）");
+        cancelled.name = "AbortError";
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
+      // abort(reason) 时 fetch 以 reason 值 reject（不是 DOMException），所以超时也要看 signal.reason。
+      var timedOut = controller && controller.signal.reason === "timeout";
+      var detail = timedOut || (error && error.name === "AbortError")
+        ? "请求超时（>" + timeoutMs + "ms），请重试"
+        : (error && error.message) || "网络错误";
+      throw UI.apiError(path, 0, detail);
+    });
+  };
+
+  UI.state = function (target, options) {
+    var el = typeof target === "string" ? document.getElementById(target) : target;
+    if (!el) return null;
+    options = options || {};
+    var state = options.state || "loading";
+    var path = options.path || "";
+    if (options.retry && el.id) stateRetry[el.id] = options.retry;
+    else if (el.id) delete stateRetry[el.id];
+    el.dataset.state = state;
+    if (state === "ok") return el;
+    var meta = '<div class="meta"><span class="tag">' + (STATE_LABELS[state] || escapeHtml(state)) + "</span>" +
+      (options.step ? "<span>" + escapeHtml(options.step) + "</span>" : "") +
+      (path ? "<span>" + escapeHtml(path) + "</span>" : "") + "</div>";
+    if (state === "loading") {
+      el.innerHTML = '<article class="result-card" data-state="loading">' + meta +
+        '<p class="muted">' + escapeHtml(options.message || "正在请求真实接口，请稍候…") + "</p></article>";
+      return el;
+    }
+    if (state === "empty") {
+      el.innerHTML = '<article class="result-card" data-state="empty">' + meta +
+        "<h3>" + escapeHtml(options.title || "暂无真实样本") + "</h3>" +
+        '<p class="muted">' + escapeHtml(options.hint || "当前条件下没有任何真实记录。") + "</p></article>";
+      return el;
+    }
+    var statusText = options.error && options.error.status ? "HTTP " + options.error.status : "网络或超时";
+    var detail = (options.error && (options.error.detail || options.error.message)) || "未知错误";
+    el.innerHTML = '<article class="result-card error" data-state="error">' + meta +
+      "<h3>加载失败（" + escapeHtml(statusText) + "）</h3>" +
+      '<p class="muted">' + escapeHtml(detail) + "</p>" +
+      (el.id ? '<button type="button" class="text-button" data-state-retry="' + escapeHtml(el.id) + '">重试</button>' : "") +
+      "</article>";
+    return el;
+  };
+
+  // 错误态「重试」按钮的委托入口：容器 id → 重试回调由 UI.state 注册。
+  document.addEventListener("click", function (event) {
+    var button = event.target && event.target.closest ? event.target.closest("[data-state-retry]") : null;
+    if (!button) return;
+    var retry = stateRetry[button.getAttribute("data-state-retry")];
+    if (typeof retry === "function") {
+      event.preventDefault();
+      retry();
+    }
+  });
+
+  UI.trapFocus = trapFocus;
 
   /* ---- 全局快捷键 ---- */
   document.addEventListener("keydown", function (event) {

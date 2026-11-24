@@ -54,9 +54,17 @@ def server(fresh_database):
         yield handle
 
 
+@pytest.fixture(scope="module")
+def browser():
+    """整份用例共用一个 Chromium 进程：启动成本约 10s，9 条用例各起一次就浪费两分钟。"""
+    with harness.running_browser() as shared_browser:
+        yield shared_browser
+
+
 @pytest.fixture()
-def page():
-    with harness.open_page() as browser_page:
+def page(browser):
+    """每例一个全新 context + page，隔离边界不因为复用进程而放宽。"""
+    with harness.browser_page(browser) as browser_page:
         yield browser_page
 
 

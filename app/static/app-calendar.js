@@ -42,21 +42,38 @@
     if (el) el.innerHTML = `<div class="calendar-empty">${escapeHtml(message)}</div>`;
   }
 
+  // 失败态复用 ui.js 的四态卡：给失败接口 + 原因 + 重试按钮，别只留一行裸文案。
+  function fail(el, path, step, err, retry) {
+    if (!el) return;
+    if (typeof UI !== "undefined" && UI.state) {
+      UI.state(el, { state: "error", path: path, step: step, error: err, retry: retry });
+    } else {
+      empty(el, `${step}加载失败：${err.message}`);
+    }
+  }
+
+  // 切页取消：GET 走 app.js 的 viewApi（带当前视图 signal）；被取消时静默返回，
+  // 不能把旧视图刷成"加载失败"。
+  function isViewCancel(err) {
+    return Boolean(
+      err && (err.cancelled || (err.name === "AbortError" && String(err.message || "").indexOf("取消") !== -1))
+    );
+  }
+  function viewGet(path) {
+    return typeof viewApi === "function" ? viewApi(path) : api(path);
+  }
+
   function jobTitle(job) {
     return text(job && (job.selected_title || job.title || job.topic_title)).trim() || `内容 #${job && job.id}`;
   }
 
-  function escapeHtml(value) {
-    return text(value).replace(/[&<>"']/g, (ch) => ({
-      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-    }[ch]));
-  }
+  // 转义统一走 app.js 暴露的全局 escapeHtml（本文件在其后加载），避免两份实现漂移。
 
   async function loadJobs() {
     const select = q("#calendar-job");
     const metricSelect = q("#metrics-job");
     try {
-      state.jobs = await api("/api/jobs");
+      state.jobs = await viewGet("/api/jobs");
       const options = state.jobs
         .map((job) => `<option value="${job.id}">${escapeHtml(jobTitle(job))}</option>`)
         .join("");
@@ -68,6 +85,7 @@
         state.metricsJobId = metricSelect.value ? Number(metricSelect.value) : null;
       }
     } catch (err) {
+      if (isViewCancel(err)) return;
       if (select) select.innerHTML = '<option value="">任务加载失败</option>';
       toast(`内容任务加载失败：${err.message}`, true);
     }
@@ -82,7 +100,7 @@
       const path = state.mode === "month"
         ? `/api/calendar/month?anchor=${encodeURIComponent(state.anchor.toISOString())}`
         : `/api/calendar/week?anchor=${encodeURIComponent(state.anchor.toISOString())}`;
-      const items = await api(path);
+      const items = await viewGet(path);
       if (!items.length) {
         empty(list, state.mode === "month" ? "本月还没有计划位。从右侧选择内容任务加入。" : "本周还没有计划位。从右侧选择内容任务加入。");
       } else {
@@ -108,7 +126,8 @@
       }
       if (range) range.textContent = `${fmtTime((items[0] || {}).planned_at)} — ${fmtTime((items[items.length - 1] || {}).planned_at)}`;
     } catch (err) {
-      empty(list, `计划加载失败：${err.message}`);
+      if (isViewCancel(err)) return;
+      fail(list, state.mode === "month" ? "/api/calendar/month" : "/api/calendar/week", "内容日历", err, () => loadCalendar());
       toast(`日历加载失败：${err.message}`, true);
     }
   }
@@ -117,7 +136,7 @@
     const box = q("#calendar-reminders");
     if (!box) return;
     try {
-      const items = await api("/api/calendar/due");
+      const items = await viewGet("/api/calendar/due");
       if (!items.length) {
         box.innerHTML = "";
         return;
@@ -135,6 +154,7 @@
         }
       }
     } catch (err) {
+      if (isViewCancel(err)) return;
       empty(box, `提醒加载失败：${err.message}`);
     }
   }
@@ -151,7 +171,7 @@
     }
     list.innerHTML = '<div class="calendar-empty">正在读取指标…</div>';
     try {
-      const rows = await api(`/api/jobs/${jobId}/metrics`);
+      const rows = await viewGet(`/api/jobs/${jobId}/metrics`);
       if (!rows.length) {
         empty(list, "还没有指标快照。发布后可用创作者数据采集，或在下方手动补录。");
       } else {
@@ -160,6 +180,7 @@
         `).join("")}</tbody></table>`;
       }
     } catch (err) {
+      if (isViewCancel(err)) return;
       empty(list, `指标加载失败：${err.message}`);
     }
     loadPreflight();
@@ -175,11 +196,12 @@
     }
     box.innerHTML = '<div class="calendar-empty">正在检查…</div>';
     try {
-      const data = await api(`/api/jobs/${jobId}/preflight`);
+      const data = await viewGet(`/api/jobs/${jobId}/preflight`);
       const checks = data.checks || [];
-      box.innerHTML = `<div class="preflight-head"><span class="status-chip ${data.ready ? "is-ready" : "is-blocked"}">${data.ready ? "可以发布" : "还有拦截项"}</span><small>已选 ${data.selected_count} 张 · AI 标识 ${data.ai_labeled_count}/${data.selected_count}</small></div>
+      box.innerHTML = `<div class="preflight-head"><span class="status-chip ${data.ready ? "is-ready" : "is-blocked"}">${data.ready ? "可以发布" : "还有拦截项"}</span><small>已选 ${data.selected_count} 张</small></div>
         ${checks.map((check) => `<div class="check-row ${check.status === "block" ? "is-block" : check.status === "warn" ? "is-warn" : ""}"><b>${escapeHtml(check.label)}</b><span>${escapeHtml(check.detail)}</span></div>`).join("")}`;
     } catch (err) {
+      if (isViewCancel(err)) return;
       empty(box, `检查单加载失败：${err.message}`);
     }
   }
@@ -190,7 +212,7 @@
     const windowHours = q("#review-window")?.value || "168";
     box.innerHTML = '<div class="calendar-empty">正在复盘…</div>';
     try {
-      const data = await api(`/api/review?window_hours=${windowHours}`);
+      const data = await viewGet(`/api/review?window_hours=${windowHours}`);
       if (!data.samples) {
         empty(box, "暂无真实样本。发布后采集 24h/72h/7d 指标，样本不足时只显示观察中。");
         return;
@@ -209,7 +231,8 @@
         ${sections}
         ${(data.observations || []).map((item) => `<p class="form-hint">${escapeHtml(item)}</p>`).join("")}`;
     } catch (err) {
-      empty(box, `复盘加载失败：${err.message}`);
+      if (isViewCancel(err)) return;
+      fail(box, "/api/review", "复盘", err, () => loadReview());
     }
   }
 
@@ -221,7 +244,7 @@
     detail.innerHTML = '<div class="calendar-empty">正在汇总…</div>';
     try {
       const days = q("#usage-days")?.value || "30";
-      const data = await api(`/api/usage/summary?days=${days}`);
+      const data = await viewGet(`/api/usage/summary?days=${days}`);
       const totals = data.totals || {};
       summary.innerHTML = [
         ["事件", totals.events ?? 0],
@@ -236,8 +259,9 @@
         ? `<table class="calendar-table"><thead><tr><th>Provider</th><th>模型</th><th>操作</th><th>次数</th><th>图片</th><th>耗时</th></tr></thead><tbody>${rows.map((row) => `<tr><td>${escapeHtml(row.provider)}</td><td>${escapeHtml(row.model)}</td><td>${escapeHtml(row.operation)}</td><td>${row.events}</td><td>${row.images}</td><td>${row.latency_ms} ms</td></tr>`).join("")}</tbody></table>`
         : '<div class="calendar-empty">暂无用量事件。M4 接入生成链路后这里会有真实记录。</div>';
     } catch (err) {
+      if (isViewCancel(err)) return;
       detail.innerHTML = "";
-      empty(detail, `成本加载失败：${err.message}`);
+      fail(detail, "/api/usage/summary", "成本", err, () => loadUsage());
     }
   }
 

@@ -27,6 +27,9 @@
     requests: [],
   };
   window.opsUiState = opsUiState;
+  // R10-9：发布结果卡的「去回填」按钮从 app.js 跳过来后，要能立刻刷新回收区。
+  // loadRecovery 是函数声明（提升），这里只赋值不调用。
+  window.loadPublishRecovery = loadRecovery;
 
   const OPS_TIMEOUT_MS = 15000;
   const NO_SAMPLE = "暂无真实样本";
@@ -71,6 +74,34 @@
   // 没有样本时不要显示 0：计数为 0 或 null 一律显示「—」，由界面文字说明缺口。
   const countOrDash = (value) => (value === null || value === undefined || value === 0 ? "—" : String(value));
   const rate = (value) => (value === null || value === undefined ? NO_SAMPLE : percent(value));
+  // 回收任务：后端 due_at 是 UTC ISO，界面按本机时区显示，避免直出 "2026-11-16T04:46:12Z"。
+  const RECOVERY_STATUS = { pending: "待回填", overdue: "逾期待回填", done: "已回填", skipped: "已跳过" };
+  const toLocalTime = (value) => {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+  // 逾期只是展示层推导（recovery-spec.md §2 允许前端按 due_at 与 now 计算），不改任何状态值；
+  // 接口若已返回 is_overdue/overdue_days 则优先采用，避免两边口径打架。
+  const recoveryDueAt = (item) => item.due_at || item.planned_at || "";
+  const recoveryOverdue = (item) => {
+    if (typeof item.is_overdue === "boolean") return item.is_overdue;
+    const status = String(item.status || "");
+    if (status !== "pending" && status !== "overdue") return false;
+    const due = new Date(recoveryDueAt(item));
+    return !Number.isNaN(due.getTime()) && due.getTime() <= Date.now();
+  };
+  const recoveryOverdueDays = (item) => {
+    if (item.overdue_days !== null && item.overdue_days !== undefined) {
+      const given = Number(item.overdue_days);
+      if (Number.isFinite(given)) return given;
+    }
+    const due = new Date(recoveryDueAt(item));
+    if (Number.isNaN(due.getTime())) return 0;
+    return Math.max(0, Math.floor((Date.now() - due.getTime()) / 86400000));
+  };
   const card = (title, meta, body) =>
     `<article class="result-card"><div class="meta">${meta || ""}</div><h3>${escapeHtml(title)}</h3>${body || ""}</article>`;
   const metric = (title, value, note, color = "blue") =>
@@ -92,16 +123,54 @@
     return who;
   }
 
+  // --- 切页取消 -------------------------------------------------------------
+  // app.js 在 showView 末尾 dispatch jicreate:view；运营台的 GET 跟随当前视图：
+  // 切页立刻 abort 在途读请求，旧响应不会再回来把新视图刷成旧数据或"加载失败"。
+  let viewAbort = typeof AbortController === "function" ? new AbortController() : null;
+  document.addEventListener("jicreate:view", function () {
+    if (viewAbort) {
+      try { viewAbort.abort(); } catch (_error) {}
+    }
+    viewAbort = typeof AbortController === "function" ? new AbortController() : null;
+  });
+  function currentViewSignal() { return viewAbort ? viewAbort.signal : null; }
+  function isOpsViewCancel(error) { return Boolean(error && error.cancelled); }
+
+  // 页头能力灯的取消重取：启动流程里 app.js 的 loadHealth().then(showView) 会切一次视图，
+  // 把还在飞的 /api/health 取消掉。取消不等于失败，但"恢复上一次判定"在首次加载时
+  // 等于恢复初始的「正在读取能力状态」→ 页头永久卡在加载态。所以取消且快照仍是
+  // 加载文案时，延迟重取一次；连续切页用预算兜底，绝不把加载态留在页面上。
+  let capabilityHealthToken = 0;
+  let capabilityHealthRetryTimer = null;
+  let capabilityHealthRetryBudget = 3;
+  function capabilityTextIsLoading(value) {
+    return !value || value.indexOf("正在读取") !== -1;
+  }
+  function scheduleCapabilityHealthRetry(token) {
+    if (capabilityHealthRetryBudget <= 0) return false;
+    capabilityHealthRetryBudget -= 1;
+    if (capabilityHealthRetryTimer) clearTimeout(capabilityHealthRetryTimer);
+    capabilityHealthRetryTimer = setTimeout(function () {
+      capabilityHealthRetryTimer = null;
+      // 已有更新的请求接管页头时，不再重复发起。
+      if (token !== capabilityHealthToken) return;
+      loadCapabilityHealth();
+    }, 50);
+    return true;
+  }
+
   // --- 统一数据层 -----------------------------------------------------------
   // 超时、非 2xx 抛出带 status/detail 的错误；所有运营视图只通过它取数。
 
   class OpsApiError extends Error {
-    constructor(path, status, detail) {
+    constructor(path, status, detail, payload = null) {
       super(`${path} 请求失败（${status || "网络"}）：${detail}`);
       this.name = "OpsApiError";
       this.path = path;
       this.status = status;
       this.detail = detail;
+      // 后端错误体（error_type / next_action / retry_after_seconds）原样带上，供按钮给出可执行文案。
+      this.payload = payload;
     }
   }
 
@@ -115,6 +184,14 @@
     const timeoutMs = options.timeoutMs || OPS_TIMEOUT_MS;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // 只取消 GET：写操作（发布/回填/切换形态）不能因为切页被静默中断。
+    const viewSignal = method === "GET" ? currentViewSignal() : null;
+    let cancelledByView = false;
+    const cancelOnView = () => { cancelledByView = true; controller.abort(); };
+    if (viewSignal) {
+      if (viewSignal.aborted) cancelOnView();
+      else viewSignal.addEventListener("abort", cancelOnView, { once: true });
+    }
     const headers = {
       ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
       ...(options.headers || {}),
@@ -123,6 +200,13 @@
     try {
       response = await fetch(path, { ...options, method, headers, signal: controller.signal });
     } catch (error) {
+      if (cancelledByView) {
+        rememberRequest({ path, method, status: 0, detail: "请求已取消（已切换视图）" });
+        const cancelled = new OpsApiError(path, 0, "请求已取消（已切换视图）");
+        cancelled.name = "OpsViewCancel";
+        cancelled.cancelled = true;
+        throw cancelled;
+      }
       const detail =
         error && error.name === "AbortError"
           ? `请求超时（>${timeoutMs}ms）`
@@ -131,6 +215,7 @@
       throw new OpsApiError(path, 0, detail);
     } finally {
       clearTimeout(timer);
+      if (viewSignal) viewSignal.removeEventListener("abort", cancelOnView);
     }
     const text = await response.text();
     let body = null;
@@ -145,7 +230,8 @@
       throw new OpsApiError(
         path,
         response.status,
-        String(detail || response.statusText || "后端没有返回错误说明")
+        String(detail || response.statusText || "后端没有返回错误说明"),
+        body
       );
     }
     return body;
@@ -202,6 +288,7 @@
       render(el, data);
       return data;
     } catch (error) {
+      if (isOpsViewCancel(error)) return null;
       renderState(el, { state: "error", path, method, step, error, retry });
       toast(`${step || "数据"}加载失败：${error.detail || error.message}`, true);
       return null;
@@ -227,15 +314,25 @@
   // --- 能力与就绪状态（页头 + 运营日报面板）--------------------------------
 
   async function loadCapabilityHealth() {
+    const token = ++capabilityHealthToken;
     const pillEl = $("#capability-pill");
     const textEl = $("#capability-status-text");
     const dotEl = $("#capability-dot");
     const panel = $("#capability-health");
+    // 记录上一次的判定，切页取消时原样恢复，避免页头能力灯停在「正在读取」。
+    const previous = {
+      pill: pillEl ? pillEl.dataset.state || "" : "",
+      text: textEl ? textEl.textContent || "" : "",
+      dot: dotEl ? dotEl.className || "" : "",
+      panel: panel ? panel.innerHTML : null,
+    };
     if (pillEl) pillEl.dataset.state = "loading";
     if (textEl) textEl.textContent = "正在读取能力状态";
     if (panel) renderState(panel, { state: "loading", path: "/api/health", step: "能力与就绪" });
     try {
       const health = await fetchJson("/api/health");
+      // 只要有一次请求真正回来了，就把自动重取预算复位。
+      capabilityHealthRetryBudget = 3;
       const readiness = health.readiness || {};
       const status = readiness.status || health.status || "unknown";
       const ready = readiness.ready === true && status === "ready";
@@ -267,6 +364,39 @@
          <p class="muted">${escapeHtml(readiness.limit || "就绪只代表本机能力判定；真实采集与真实发布仍需人工确认。")}</p>`
       );
     } catch (error) {
+      // 被更新的请求取代：不要用旧结果覆盖页头。
+      if (token !== capabilityHealthToken) return;
+      // 切页取消不是故障：恢复上次判定，不把页头能力灯刷成「读取失败」。
+      if (isOpsViewCancel(error)) {
+        if (!capabilityTextIsLoading(previous.text)) {
+          if (pillEl) {
+            if (previous.pill) pillEl.dataset.state = previous.pill;
+            else delete pillEl.dataset.state;
+          }
+          if (textEl) textEl.textContent = previous.text;
+          if (dotEl) dotEl.className = previous.dot;
+          if (panel && previous.panel !== null) panel.innerHTML = previous.panel;
+          return;
+        }
+        // 快照还是初始加载文案（启动阶段的第一次切页）：恢复它会把页头永久钉在
+        // 「正在读取」。取消语义上应重新发起，而不是渲染成失败。
+        if (scheduleCapabilityHealthRetry(token)) return;
+        // 连续切页把重试预算用尽：退化成可重试的失败态，至少不会停在加载中。
+        const cancelledDetail = "请求已取消（页面切换过于频繁），请重试";
+        if (pillEl) pillEl.dataset.state = "error";
+        if (textEl) textEl.textContent = `未就绪（能力状态读取失败：${cancelledDetail}）`;
+        if (dotEl) dotEl.className = "capability-dot warn";
+        if (panel) {
+          renderState(panel, {
+            state: "error",
+            path: "/api/health",
+            step: "能力与就绪",
+            error: { detail: cancelledDetail },
+            retry: loadCapabilityHealth,
+          });
+        }
+        return;
+      }
       const detail = error.detail || error.message;
       if (pillEl) pillEl.dataset.state = "error";
       if (textEl) textEl.textContent = `未就绪（能力状态读取失败：${detail}）`;
@@ -695,6 +825,7 @@
            <p class="muted">${escapeHtml(compare.note || "")}</p>`
         );
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       renderState(el, { state: "error", path: error.path || paths[0], step: "账号特征", error, retry });
       toast(`账号特征加载失败：${error.detail || error.message}`, true);
     }
@@ -764,6 +895,7 @@
       el.innerHTML = items.map(renderRecommendation).join("");
       if (hint) hint.textContent = `找到 ${items.length} 个「${keyword}」相关账号；加入观察后会记住，并在选题与初稿里作为参考。`;
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       renderState(el, {
         state: "error",
         path: "/api/accounts/recommend",
@@ -954,6 +1086,7 @@
         card("数据缺口", `<span class="tag">${missing ? "有缺口" : "无"}</span>`, `<p class="muted">${escapeHtml(missing || "今日未发现数据缺口")}</p>`) +
         card("已知局限", `<span class="tag">${num((daily.limits || []).length)} 条</span>`, `<p class="muted">${escapeHtml((daily.limits || []).join("；") || "—")}</p>`);
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       const detail = error.detail || error.message;
       renderState(metricsEl, { state: "error", path: error.path || path, step: "今日数据", error, retry });
       renderState(detailEl, { state: "error", path: error.path || path, step: "今日数据", error, retry });
@@ -980,6 +1113,7 @@
         .join("");
       if (current && accounts.some((item) => item.key === current)) select.value = current;
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       select.innerHTML = '<option value="">账号列表读取失败</option>';
     }
   }
@@ -1019,6 +1153,8 @@
       statusEl.className = "status-chip warning";
       if (messageEl) messageEl.textContent = data.message || "暂时无法读取创作者平台数据。";
       metricsEl.innerHTML = "";
+      metricsEl.dataset.state = "empty";
+      detailEl.dataset.state = "empty";
       detailEl.innerHTML =
         card(
           "真实数据不可用",
@@ -1028,6 +1164,9 @@
       return;
     }
     const account = data.account || {};
+    // 成功分支同样要复位 data-state：否则上一轮的 loading 虚线框会一直留着，看着像还在读。
+    metricsEl.dataset.state = "ok";
+    detailEl.dataset.state = "ok";
     const seven = data.window?.seven || {};
     const thirty = data.window?.thirty || {};
     const latest = data.latest_note || {};
@@ -1151,6 +1290,7 @@
       const targets = await targetsPromise;
       renderCreatorInsights(data, Array.isArray(targets) ? targets : []);
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       statusEl.textContent = "读取失败";
       statusEl.className = "status-chip warning";
       if (messageEl) messageEl.textContent = `读取创作者数据失败：${error.detail || error.message}`;
@@ -1442,22 +1582,55 @@
     });
   }
 
+  // 接口已从裸数组迁到 {items, summary}；两种形状都接受，避免旧版本缓存导致空态误报。
+  function recoveryItems(data) {
+    if (Array.isArray(data)) return data;
+    if (data && Array.isArray(data.items)) return data.items;
+    return [];
+  }
+
   async function loadRecovery() {
     return loadSection({
       target: "#recovery-list",
       step: "待回收结果",
       path: "/api/publish/recovery",
-      emptyWhen: (data) => !Array.isArray(data) || data.length === 0,
+      emptyWhen: (data) => recoveryItems(data).length === 0,
       emptyHint: "暂无真实样本：发布成功后会自动生成 24h / 72h / 7d 回收任务；没有发布会话时这里是空态，不会补 0。",
-      render: (el, recovery) => {
-        el.innerHTML = recovery
-          .map((item) =>
-            card(
+      render: (el, payload) => {
+        el.innerHTML = recoveryItems(payload)
+          .map((item) => {
+            const status = String(item.status || "");
+            const overdue = recoveryOverdue(item);
+            const days = overdue ? recoveryOverdueDays(item) : 0;
+            // 状态字符串以 recovery-spec.md 为准（pending/overdue/done/skipped），未知值显示原文不猜。
+            const statusLabel = RECOVERY_STATUS[status] || `未知状态（${status || "空"}）`;
+            const statusHtml = `<span class="${overdue ? "tag overdue" : "tag"}">${escapeHtml(statusLabel)}</span>`;
+            const attempts = Number(item.attempts || 0);
+            // R5：recovery_executor 现在会真实写入 attempts/last_error，按实际执行情况如实描述，
+            // 不再说"当前没有自动写入"（那句已过期）。时间用 updated_at 近似最近一次执行。
+            const lastAt = item.last_attempt_at || item.updated_at || item.created_at || "";
+            const execLabel = attempts > 0
+              ? `已执行 ${attempts} 次（最近：${lastAt ? toLocalTime(lastAt) : "—"}${item.last_error ? `，错误：${item.last_error}` : ""}）`
+              : overdue
+                ? "逾期未执行"
+                : "未执行";
+            const canAttempt = status === "pending" || status === "overdue";
+            // R10-13：只在"系统不会自动抓取"的语义下给手动入口；done/skipped 不给按钮。
+            const attemptHtml = canAttempt
+              ? `<div class="gate-actions"><button class="text-button" data-action="recovery-attempt" data-session-id="${escapeAttr(item.session_id)}" data-window-hours="${escapeAttr(item.window_hours)}">立即回填</button></div>`
+              : "";
+            return card(
               `会话 ${String(item.session_id || "").slice(0, 8)} · ${num(item.window_hours)}h`,
-              `${pill(item.status)}<span>尝试 ${num(item.attempts)} 次</span>`,
-              `<p class="muted">计划回收：${escapeHtml(item.due_at || "—")}</p>${item.last_error ? `<p class="muted">最近错误：${escapeHtml(item.last_error)}</p>` : ""}`
-            )
-          )
+              `${statusHtml}<span>${escapeHtml(execLabel)}</span>${overdue ? `<span class="tag overdue">逾期 ${days} 天</span>` : ""}`,
+              `<p class="muted">计划回收：${escapeHtml(toLocalTime(recoveryDueAt(item)))}${overdue ? ` <span class="recovery-overdue">（已逾期 ${days} 天，到点仍未回填）</span>` : ""}</p>${
+                attempts > 0
+                  ? `<p class="muted">最近一次执行：${escapeHtml(lastAt ? toLocalTime(lastAt) : "—")}${item.last_error ? ` · 错误：${escapeHtml(item.last_error)}` : " · 无错误记录"}</p>`
+                  : overdue
+                    ? `<p class="muted">执行记录：逾期 ${days} 天仍未执行，可人工回填。</p>`
+                    : `<p class="muted">执行记录：尚未执行（到点后仅标记为逾期，需人工触发回填；系统不会自动抓取，也不会补 0）。</p>`
+              }${attemptHtml}`
+            );
+          })
           .join("");
       },
     });
@@ -1472,6 +1645,7 @@
       hint.dataset.state = "ok";
       $("#publish-frequency").value = String(slot.posts_per_day ?? 1);
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       hint.textContent = `档位读取失败（${error.status || "网络"}）：${error.detail || error.message}`;
       hint.dataset.state = "error";
     }
@@ -1518,6 +1692,7 @@
         .join("");
       return sessions;
     } catch (error) {
+      if (isOpsViewCancel(error)) return;
       renderState(calendarEl, { state: "error", path, step: "发布日历", error, retry });
       renderState(unknownEl, { state: "error", path, step: "结果未知", error, retry });
       selectEl.innerHTML = `<option value="">会话加载失败</option>`;
@@ -1634,6 +1809,64 @@
     });
   }
 
+  // R10-13：运营台手动触发一次回填。系统不会自动抓取，这里只做"用户主动点"。
+  // 后端 (app/routes/publish.py) 用 202/409/404/424/429/503 表达不同阻塞原因，逐条翻成可执行文案。
+  function recoveryAttemptMessage(status, payload) {
+    const errorType = payload && payload.error_type;
+    if (errorType === "executor_disabled")
+      return "回填执行器没开启（或正被别的任务占用），请先设置 JICHUANG_RECOVERY_EXECUTOR=dry_run 或 live 再触发。";
+    if (errorType === "terminal_state")
+      return "这条回收任务已经是终态，不需要再回填；如果数据不对，请核对后手动改状态。";
+    if (errorType === "not_found") return "这条回收任务已经不在了，刷新列表看看。";
+    if (errorType === "login_required")
+      return "需要先登录小红书：在采集登录态里完成登录，再点一次「立即回填」。";
+    if (errorType === "rate_limited") {
+      const wait = Number(payload && payload.retry_after_seconds) || 60;
+      return `请求太频繁，请 ${wait} 秒后再试。`;
+    }
+    if (errorType === "fetch_unavailable")
+      return "抓取通道暂时不可用（平台限流或页面结构变化），稍后再试。";
+    if (status === 404) return "这条回收任务不存在，刷新看看。";
+    if (status === 409) return "回填执行器没开启或正被占用，稍后再试。";
+    if (status === 424) return "需要先登录小红书，登录后再点一次。";
+    if (status === 429) return "请求太频繁，请稍后再试。";
+    if (status === 503) return "抓取通道暂时不可用，稍后重试。";
+    return null;
+  }
+
+  async function attemptRecovery(target) {
+    if (!target || target.dataset.busy === "1") return;
+    const sessionId = target.dataset.sessionId || "";
+    const hours = target.dataset.windowHours || "";
+    if (!sessionId || !hours) return;
+    const original = target.textContent;
+    target.dataset.busy = "1";
+    target.disabled = true;
+    target.textContent = "回填中…";
+    try {
+      const result = await fetchJson(
+        `/api/publish/recovery/${encodeURIComponent(sessionId)}/${encodeURIComponent(hours)}/attempt`,
+        { method: "POST" }
+      );
+      const detail = result && (result.detail || result.message);
+      toast(detail ? `已开始回填：${detail}` : "已开始回填，完成后点「刷新」看结果。");
+      loadRecovery();
+    } catch (error) {
+      const status = Number(error.status || 0);
+      const payload = (error && error.payload) || {};
+      const friendly = recoveryAttemptMessage(status, payload);
+      toast(
+        friendly || `回填失败（${status || "网络"}）：${error.detail || error.message}`,
+        true
+      );
+      if (payload.error_type === "terminal_state") loadRecovery();
+    } finally {
+      target.dataset.busy = "";
+      target.disabled = false;
+      target.textContent = original;
+    }
+  }
+
   // --- 事件绑定 -------------------------------------------------------------
 
   document.addEventListener("click", (event) => {
@@ -1656,6 +1889,7 @@
       if (typeof handler === "function") handler();
       else toast("没有可用的重试动作，请点击该区域的「刷新」", true);
     }
+    else if (action === "recovery-attempt") attemptRecovery(target);
   });
 
   const bind = (selector, handler) => $(selector)?.addEventListener("click", handler);
@@ -1686,7 +1920,11 @@
     }
   });
   bind("#ops-refresh", loadOps);
-  bind("#ops-health-refresh", loadCapabilityHealth);
+  // 手动点「重新检查」永远重置自动重取预算，避免连续切页后按钮失效。
+  bind("#ops-health-refresh", function () {
+    capabilityHealthRetryBudget = 3;
+    loadCapabilityHealth();
+  });
   bind("#ops-run-schedule", async () => {
     try {
       const result = await fetchJson("/api/ops/schedule/run", { method: "POST" });

@@ -3,7 +3,6 @@ const $$ = s => [...document.querySelectorAll(s)];
 let currentJob = null;
 let pendingPublishJobId = null;
 let currentPublishSession = null;
-let publishPoller = null;
 let publishWorkbench = null;
 let publishSelectedJobId = null;
 let publishPolishSuggestion = null;
@@ -12,7 +11,6 @@ let accountPromptKey = "";
 let publishRunModeTouched = false;
 let publishStarting = false;
 let currentWebModelRun = null;
-let webModelPoller = null;
 let signalRequestId = 0;
 let currentCollectionRunId = "";
 let collectionRuns = [];
@@ -27,18 +25,83 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // 选题卡一次生成的数量：按钮文案与请求参数都从这里取，避免两处硬编码不一致
 const TOPIC_GENERATE_LIMIT = 5;
 
+// ---- 统一轮询调度：页面隐藏时暂停，回到前台自动恢复 --------------------------
+// 五个轮询器（网页 AI、发布会话、Cookie 登录、采集账号登录、视觉学习）都走这里，
+// 避免切到后台后继续每 2 秒打一次接口。
+const pollJobs = new Map();
+let pageVisible = !document.hidden;
+function pollArm(job){
+  if(job.timer||!job.running||!pageVisible)return;
+  job.timer=setTimeout(async()=>{
+    job.timer=null;
+    try{await job.tick();}catch(_error){/* 单次失败不终止轮询，由 tick 自己决定何时 stopPolling */}
+    // tick 里可能已经 stopPolling 或重新 startPolling（同名声明的 job 已被替换），
+    // 这时旧 job 不能再续一次，否则会出现两个定时器叠跑。
+    if(pollJobs.get(job.name)!==job)return;
+    pollArm(job);
+  },job.delay);
+}
+function startPolling(name,tick,delay=2000){
+  const prev=pollJobs.get(name);
+  if(prev&&prev.timer){clearTimeout(prev.timer);prev.timer=null;}
+  const job={name,tick,delay,running:true,timer:null};
+  pollJobs.set(name,job);
+  pollArm(job);
+  return job;
+}
+function stopPolling(name){
+  const job=pollJobs.get(name);if(!job)return;
+  job.running=false;
+  if(job.timer){clearTimeout(job.timer);job.timer=null;}
+}
+function pausePolling(){
+  pageVisible=false;
+  pollJobs.forEach(job=>{if(job.timer){clearTimeout(job.timer);job.timer=null;}});
+}
+function resumePolling(){
+  pageVisible=true;
+  pollJobs.forEach(job=>pollArm(job));
+}
+document.addEventListener("visibilitychange",()=>{document.hidden?pausePolling():resumePolling();});
+
+// ---- 切页取消：离开视图时取消上一视图的在途请求 -----------------------------
+// 与脏检查互补：脏检查防"同任务被覆盖"，这里防"上一个视图的慢响应写进新视图"。
+let viewAbort=null,viewGeneration=0;
+function beginViewRequests(){
+  if(viewAbort){try{viewAbort.abort();}catch(_error){}}
+  viewAbort=typeof AbortController==="function"?new AbortController():null;
+  viewGeneration+=1;
+  return viewAbort;
+}
+// 视图级取数：请求挂到当前视图的 signal 上，切页即取消。
+// 表单保存等用户主动发起的写请求不要用它，避免用户切页时把写入打断。
+function viewApi(path,options={}){
+  const signal=viewAbort&&viewAbort.signal;
+  return api(path,signal?{...options,signal}:options);
+}
+function isViewCancelled(error){
+  return Boolean(error&&(error.cancelled||(error.name==="AbortError"&&String(error.message||"").indexOf("取消")!==-1)));
+}
+
+// 统一走 ui.js 的请求层：15s 超时 + AbortController，错误对象带 path/status/detail。
 async function api(path, options = {}) {
-  const headers = options.body instanceof FormData ? {} : {"Content-Type":"application/json"};
-  const response = await fetch(path, {...options, headers:{...headers,...(options.headers||{})}});
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || `请求失败：${response.status}`);
-  return body;
+  return UI.request(path, options);
 }
 function toast(message, error=false) {
-  const el=$("#toast"); el.textContent=message; el.className=`toast show${error?" error":""}`;
-  clearTimeout(window.toastTimer); window.toastTimer=setTimeout(()=>el.className="toast",3000);
+  const el=$("#toast"); if(!el)return;
+  el.textContent=message; el.className=`toast show${error?" error":""}`;
+  // 失败提示必须能被读屏播报；成功提示用 polite，避免打断。
+  el.setAttribute("role",error?"alert":"status");
+  el.setAttribute("aria-live",error?"assertive":"polite");
+  clearTimeout(window.toastTimer);
+  window.toastTimer=setTimeout(()=>{
+    el.className="toast";
+    el.setAttribute("role","status");
+    el.setAttribute("aria-live","polite");
+  },error?6000:3000);
 }
-function escapeHtml(value=""){return String(value).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+// 全站唯一的转义实现，定义在 ui.js（UI.escapeHtml），这里只做别名，避免两份实现漂移。
+function escapeHtml(value=""){return UI.escapeHtml(value);}
 function escapeAttr(value=""){return escapeHtml(value);}
 const metricMeta = {
   save_rate:["收藏","收藏率"],like_rate:["点赞","点赞率"],
@@ -61,7 +124,8 @@ function formatCount(value){
   if(value===null||value===undefined||value==="")return "—";
   const text=String(value).trim();
   const number=Number(text.replace(/,/g,""));
-  if(!Number.isFinite(number))return text;
+  // 非数值文本（平台常见「1.2万」「10万+」）会原样进 innerHTML，必须先转义。
+  if(!Number.isFinite(number))return escapeHtml(text);
   if(number>=100000000)return `${(number/100000000).toFixed(1).replace(/\.0$/,"")}亿`;
   if(number>=10000)return `${(number/10000).toFixed(1).replace(/\.0$/,"")}万`;
   return String(number);
@@ -77,6 +141,47 @@ function signalCountsHtml(metrics){
   }).join("")}</div>`;
 }
 
+// ---- 统一的四态加载与视图守卫 -------------------------------------------
+// 视图容器是否仍属于当前激活的 tab：切走后的慢响应不得再改动隐藏视图。
+function viewIsActive(el){
+  const module=el&&el.closest?el.closest(".workspace-module"):null;
+  return !module||module.classList.contains("is-active");
+}
+// 所有按容器加载的视图走这里：loading → empty/error/ok，error 自带失败接口、后端 detail 与重试。
+async function loadInto(config){
+  const el=typeof config.el==="string"?$(config.el):config.el;
+  if(!el)return null;
+  const path=config.path;
+  const method=config.method||"GET";
+  const step=config.step||"";
+  const retry=()=>loadInto(config);
+  if(config.loadingHtml){
+    el.dataset.state="loading";
+    el.innerHTML=config.loadingHtml;
+  }else{
+    UI.state(el,{state:"loading",path,method,step,message:config.loadingText,retry});
+  }
+  try{
+    const data=await viewApi(path,config.options||{});
+    if(config.emptyWhen&&config.emptyWhen(data)){
+      UI.state(el,{state:"empty",path,method,step,title:config.emptyTitle,hint:config.emptyHint,retry});
+      if(config.onEmpty)config.onEmpty(data,el);
+      return data;
+    }
+    if(config.skipWhenHidden&&!viewIsActive(el))return data;
+    UI.state(el,{state:"ok",path,method,step});
+    if(config.render)config.render(data,el);
+    return data;
+  }catch(error){
+    // 切页导致的取消不是失败：既不写错误卡也不弹 toast，避免新视图被旧视图的报错污染。
+    if(isViewCancelled(error))return null;
+    if(config.skipWhenHidden&&!viewIsActive(el))return null;
+    UI.state(el,{state:"error",path,method,step,error,retry});
+    if(config.toastOnError!==false)toast(`${step||"数据"}加载失败：${error.message}`,true);
+    return null;
+  }
+}
+
 const pageMeta = {
   signals:["采集","信号采集"],trends:["选题","选题工作台"],
   factory:["生产","内容工厂"],publish:["发布","发布中心"],
@@ -88,6 +193,8 @@ const pageMeta = {
 let lastHealth = null;
 function showView(name){
   if(name==="topics")name="trends";
+  // 切页先取消上一视图的在途取数，避免旧响应回来覆盖新视图。
+  beginViewRequests();
   $$(".workspace-module").forEach(el=>el.classList.toggle("is-active",el.id===`view-${name}`));
   $$(".nav-item").forEach(el=>el.classList.toggle("is-active",el.dataset.view===name));
   const meta=pageMeta[name]||["即创","即创"];
@@ -104,6 +211,14 @@ function showView(name){
   document.dispatchEvent(new CustomEvent("jicreate:view",{detail:{name}}));
 }
 document.addEventListener("click",event=>{
+  const jump=event.target.closest("[data-go-profile]");
+  if(jump){
+    showView("profile");
+    const form=$("#profile-form");
+    const field=form&&form.querySelector(".core-field textarea, textarea, input");
+    if(field){field.focus({preventScroll:true});field.scrollIntoView({block:"center",behavior:"smooth"});}
+    return;
+  }
   const target=event.target.closest("[data-view]"); if(target)showView(target.dataset.view);
 });
 $("#mobile-menu").addEventListener("click",()=>document.body.classList.toggle("nav-open"));
@@ -136,7 +251,9 @@ async function loadHealth(){
     $("#agent-health-detail").textContent=ready
       ?`知识 ${h.rag.chunks} · 模式 ${modeLabel}`
       :(blocking.slice(0,2).join("；")||`模式 ${modeLabel}（${readinessLabels[readinessStatus]||readinessStatus}）`);
-    const jobs=await api("/api/jobs"); currentJob=jobs[0]||null;
+    // 这里只做冷启动兜底：用户已经在编辑某个任务（或还有未保存草稿）时不能替换上下文，
+    // 否则 #save-job PATCH 的是另一个任务，会把这篇的标题/正文静默写进另一篇（R10-8）。
+    if(!currentJob&&!jobDirty){const jobs=await api("/api/jobs"); currentJob=jobs[0]||null;}
   }catch(error){$("#top-status").textContent="系统检查失败";toast(error.message,true);}
 }
 async function loadProfile(){
@@ -204,14 +321,16 @@ function renderCollectionRuns(){
     el.innerHTML='<div class="result-card muted">还没有采集记录。填写上方条件，开始第一次采集。</div>';
     return;
   }
-  const statusLabels={completed:"完成",failed:"失败",running:"采集中"};
+  // 后端新增 empty（0 条入库）/partial_success（部分成功）：未知枚举不直出英文。
+  const statusLabels={completed:"完成",failed:"失败",running:"采集中",empty:"无结果（0 条）",partial_success:"部分成功"};
+  const statusClass={completed:"ready",empty:"warning",partial_success:"warning",failed:"warning"};
   el.innerHTML=collectionRuns.map(run=>{
     const active=run.id===currentCollectionRunId;
-    const status=statusLabels[run.status]||run.status||"未知";
+    const status=statusLabels[run.status]||`未知状态（${run.status||"空"}）`;
     const error=run.error?`<small class="collection-error">${escapeHtml(run.error)}</small>`:"";
     return `<article class="collection-run${active?" is-active":""}">
       <button class="collection-run-main" data-select-run="${escapeAttr(run.id)}">
-        <span class="status-chip ${run.status==="completed"?"ready":run.status==="failed"?"warning":""}">${escapeHtml(status)}</span>
+        <span class="status-chip ${statusClass[run.status]||""}">${escapeHtml(status)}</span>
         <span class="collection-run-copy"><strong>${escapeHtml(collectionLabels(run))}</strong><small>${collectionTime(run.started_at)} · ${Number(run.collected_count||0)} 条去重后${Number(run.raw_count||0)>Number(run.collected_count||0)?` / 原始 ${Number(run.raw_count)} 条`:""}</small>${error}</span>
       </button>
       <button class="text-button collection-run-delete" data-delete-run="${escapeAttr(run.id)}" type="button">删除</button>
@@ -227,21 +346,23 @@ function updateSignalFeedMeta(run,visibleCount=null){
   }
   const raw=Number(run.raw_count||run.collected_count||0);
   if(title)title.textContent=visibleCount===null?`本次采集 · ${raw} 条`:`本次采集 · 去重后 ${visibleCount} 条`;
-  const status=run.status==="failed"?"采集失败":run.status==="running"?"采集中":"采集完成";
+  const status=({failed:"采集失败",running:"采集中",empty:"本次没有取回内容",partial_success:"部分成功"})[run.status]||"采集完成";
   const dedupe=visibleCount!==null&&raw>visibleCount?` · 原始 ${raw} 条`:"";
   if(meta)meta.textContent=`${collectionLabels(run)} · ${collectionTime(run.started_at)} · ${status}${dedupe}${run.error?` · ${run.error}`:""}`;
 }
 async function loadCollectionRuns(preferredRunId=""){
   try{
-    const data=await api("/api/collection/runs?limit=30");
+    const data=await viewApi("/api/collection/runs?limit=30");
     collectionRuns=data.items||[];
     if(preferredRunId)currentCollectionRunId=preferredRunId;
     else if(!collectionRuns.some(run=>run.id===currentCollectionRunId))currentCollectionRunId=collectionRuns[0]?.id||"";
     renderCollectionRuns();
     await loadSignals();
   }catch(error){
+    if(isViewCancelled(error))return;
     const el=$("#collection-run-list");
-    if(el)el.innerHTML=`<div class="result-card error">${escapeHtml(error.message)}</div>`;
+    // 采集记录失败也要有"错误卡 + 失败接口 + 重试"，不能只留一行裸红字。
+    if(el)UI.state(el,{state:"error",path:error.path||"/api/collection/runs",step:"采集记录",error,retry:loadCollectionRuns});
     toast(error.message,true);
   }
 }
@@ -289,11 +410,37 @@ $("#signal-collect").addEventListener("click",async()=>{
       user,keyword,domain,user_mode:$("#signal-user-mode").value,
       limit,sort:Number($("#xhs-sort").value)
     })});
-    if(status)status.textContent="采集完成";
-    currentCollectionRunId=data.run?.id||"";
-    toast(`采集完成：去重后 ${data.items?.length||0} 条，新入库 ${data.saved||0} 条；图片视觉分析已在后台开始`);
+    const run=data.run||{};
+    const gotCount=Array.isArray(data.items)?data.items.length:0;
+    const emptyRun=run.status==="empty"||gotCount===0;
+    currentCollectionRunId=run.id||"";
+    if(emptyRun){
+      // 0 条不能当成功：明确写"没有取回内容"，给可执行的下一步，不引导去选题。
+      if(status)status.textContent="本次没有取回内容";
+      toast(`本次没有取回内容：${gotCount} 条，未入库（已记录原因${run.error?`：${run.error}`:""}）`,true);
+      await loadCollectionRuns(currentCollectionRunId);
+      const guide=document.createElement("div");
+      guide.className="signal-next-step";
+      guide.innerHTML='<span>这次没有取回可入库的内容，可以：</span><button type="button" class="secondary-button" data-empty-action="widen">放宽条件再采一次</button><button type="button" class="secondary-button" data-empty-action="login">检查登录状态</button>';
+      guide.querySelector('[data-empty-action="widen"]')?.addEventListener("click",()=>{
+        $("#xhs-limit")?.scrollIntoView({block:"center"});
+        const limitEl=$("#xhs-limit");
+        if(limitEl){limitEl.value=String(Math.min(100,Math.max(20,Number(limitEl.value)||20)));limitEl.focus();limitEl.select();}
+        toast("已放宽每次采集条数，可直接再采一次");
+      });
+      guide.querySelector('[data-empty-action="login"]')?.addEventListener("click",()=>{
+        $("#collection-account-select")?.scrollIntoView({block:"center"});
+        $("#collection-account-select")?.focus();
+        loadCookieStatus(); loadLoginAccounts();
+        toast("已打开账号与登录状态检查");
+      });
+      $("#signal-list").prepend(guide);
+      return;
+    }
+    if(status)status.textContent=run.status==="partial_success"?"部分成功":"采集完成";
+    toast(`采集完成：去重后 ${gotCount} 条，新入库 ${data.saved||0} 条；图片视觉分析已在后台开始`);
     await loadCollectionRuns(currentCollectionRunId);
-    if(data.items?.length){
+    if(gotCount){
       const hint=document.createElement("div");
       hint.className="signal-next-step";
       hint.innerHTML='<span>采集完成，下一步：</span><button class="primary-button go" data-view="trends">基于信号生成选题卡 <b>→</b></button><button class="secondary-button go" data-view="factory">看视觉学习总结 <b>→</b></button>';
@@ -325,15 +472,17 @@ async function loadSignals(){
   const run=currentCollectionRun();
   updateSignalFeedMeta(run);
   if(!currentCollectionRunId){
+    $("#signal-list").dataset.state="empty";
     $("#signal-list").innerHTML='<div class="empty-panel"><span>NO COLLECTION YET</span><h3>还没有本次采集</h3><p>先在上方填写用户、关键词或领域，开始一次采集。</p></div>';
     return;
   }
+  $("#signal-list").dataset.state="loading";
   $("#signal-list").innerHTML='<article class="result-card muted">正在读取这次采集的信号…</article>';
   try{
-    const items=await api(`/api/signals?limit=${limit}&sort_by=${sort}&run_id=${encodeURIComponent(currentCollectionRunId)}`);
+    const items=await viewApi(`/api/signals?limit=${limit}&sort_by=${sort}&run_id=${encodeURIComponent(currentCollectionRunId)}`);
     if(requestId!==signalRequestId)return;
     updateSignalFeedMeta(run,items.length);
-    $("#signal-list").innerHTML=items.map(x=>{
+    const listHtml=items.map(x=>{
       const p=x.prediction;
       const quality=x.data_quality?.rate_label_ready?"已具备曝光分母":"缺少曝光分母";
       const matched=(x.matched_by||[]).map(tag=>({user:"用户",keyword:"关键词",domain:"领域"}[tag]||tag)).join(" / ");
@@ -344,14 +493,23 @@ async function loadSignals(){
           ${x.url?`<a href="${escapeAttr(x.url)}" target="_blank" rel="noreferrer">查看原始来源 ↗</a>`:""}
         </div>
         <div class="signal-analysis">
-          <header><strong>${p?`${p.dominant_potential_label}排序分最高`:"等待分析"}</strong><span>${p?`置信度 ${percent(p.prediction_confidence,0)}`:"—"}</span></header>
+          <header><strong>${p?`${p.dominant_potential_label}排序分最高`:"等待分析"}</strong><span>${p?"排序分 · 未校准":"—"}</span></header>
           ${signalCountsHtml(x.metrics)}
           <div class="potential-row">${renderPotentialCells(p,true)}</div>
-          <div class="signal-analysis-footer"><span>${p?`质量 ${Math.round(p.quality_score*100)} · 风险 ${p.risk_level}`:"尚无预测"}</span><span class="${quality==="缺少曝光分母"?"warning":""}">${quality}</span></div>
+          <div class="signal-analysis-footer"><span>${p?`质量 ${Math.round(p.quality_score*100)} · 风险 ${p.risk_level}`:"尚无初评"}</span><span class="${quality==="缺少曝光分母"?"warning":""}">${quality}</span></div>
         </div>
       </article>`;
-    }).join("")||'<div class="empty-panel"><span>NO SIGNALS IN THIS RUN</span><h3>这次采集没有结果</h3><p>换一个条件或放宽数量再试；记录仍保留在采集记录里。</p></div>';
-  }catch(e){if(requestId===signalRequestId){$("#signal-list").innerHTML="";toast(e.message,true);}}
+    }).join("");
+    $("#signal-list").innerHTML=listHtml||'<div class="empty-panel"><span>NO SIGNALS IN THIS RUN</span><h3>这次采集没有结果</h3><p>换一个条件或放宽数量再试；记录仍保留在采集记录里。</p></div>';
+    $("#signal-list").dataset.state=listHtml?"ok":"empty";
+  }catch(e){
+    // 切页导致的中断不算错误：静默返回，不要把上一视图刷成"加载失败"。
+    if(isViewCancelled(e))return;
+    if(requestId!==signalRequestId)return;
+    // 不再把列表清空：保留四态错误卡，让用户看到失败接口、原因与重试。
+    UI.state($("#signal-list"),{state:"error",path:`/api/signals?limit=${limit}&sort_by=${sort}&run_id=${encodeURIComponent(currentCollectionRunId)}`,step:"信号采集",error:e,retry:loadSignals});
+    toast(e.message,true);
+  }
 }
 
 $("#generate-topics").textContent=`按当前账号生成 ${TOPIC_GENERATE_LIMIT} 张选题卡`;
@@ -456,18 +614,28 @@ function topicCard(x,target){
     <div class="topic-potential">${renderPotentialCells(x.prediction,true)}</div>
   </article>`;
 }
+// 勾选状态按卡片 id 记住：切页回来重渲染后回填，避免选择静默丢失。
+const topicSelection=new Set();
 function updateTopicSelection(){
   const boxes=$$("#topic-list .topic-check");
   const checked=boxes.filter(box=>box.checked);
+  topicSelection.clear();
+  checked.forEach(box=>topicSelection.add(String(box.value)));
   const count=$("#topic-selected-count"), button=$("#topic-batch-create");
   if(count)count.textContent=`已选 ${checked.length} 张`;
   if(button)button.disabled=checked.length===0;
   const all=$("#topic-select-all"); if(all)all.checked=boxes.length>0&&checked.length===boxes.length;
   $$("#topic-list .topic-card").forEach(card=>card.classList.toggle("is-selected",!!card.querySelector(".topic-check")?.checked));
 }
+function restoreTopicSelection(){
+  $$("#topic-list .topic-check").forEach(box=>{box.checked=topicSelection.has(String(box.value));});
+  updateTopicSelection();
+}
 async function createSelectedTopics(){
   const ids=$$("#topic-list .topic-check:checked").map(box=>Number(box.value));
   if(!ids.length)return;
+  // 建任务会切到新任务，先确认当前草稿是否要放弃，避免建完才发现正文被覆盖。
+  if(!(await confirmDiscardJobDraft(null)))return;
   const button=$("#topic-batch-create"); if(button)button.disabled=true;
   const created=[]; const failed=[];
   setTopicCreateProgress(`正在创建 0/${ids.length} 个内容任务`,0);
@@ -482,7 +650,7 @@ async function createSelectedTopics(){
     setTopicCreateProgress(`已创建 ${created.length} 个任务，正在打开内容工厂`,100);
     currentJob=created[created.length-1];
     toast(`已创建 ${created.length} 个内容任务${failed.length?`，${failed.length} 个失败`:""}`);
-    showView("factory"); renderJob(currentJob); pollJobDraft(currentJob.id);
+    showView("factory"); renderJob(currentJob,{force:true}); pollJobDraft(currentJob.id);
     setTimeout(()=>$("#topic-create-progress")?.classList.add("hidden"),2500);
   }else{
     setTopicCreateProgress(`创建失败：${failed[0]||"未知错误"}`,100,true);
@@ -518,10 +686,27 @@ async function pollJobDraft(jobId){
     }
     if(data.status==="completed"){
       showJobDraftProgress(data.message||"豆包初稿已完成",100,startedAt);
+      // R4-06：完成回调不能 force 覆盖用户编辑，只补全用户没改过的字段。
+      let merged=false, keptLabels=[];
       if(currentJob?.id===jobId){
-        try{currentJob=await api(`/api/jobs/${jobId}`);renderJob(currentJob);showJobDraftProgress(data.message||"豆包初稿已完成",100,startedAt);}catch(error){toast(error.message,true);}
+        try{
+          const hasDraft=jobDirty;
+          keptLabels=hasDraft?jobTouchedLabels():[];
+          currentJob=await api(`/api/jobs/${jobId}`);
+          renderJob(currentJob,{mergeDraft:hasDraft});
+          merged=hasDraft;
+          showJobDraftProgress(data.message||"豆包初稿已完成",100,startedAt);
+        }catch(error){toast(error.message,true);}
       }
-      toast("豆包初稿已完成，工厂已用更完整的版本替换模板初稿");
+      if(merged&&keptLabels.length){
+        console.info(`[draft] 初稿完成：已补全未编辑字段，保留用户输入 ${keptLabels.join("、")}`);
+        toast(`豆包初稿已完成：已补全你还没编辑的字段，保留了你正在写的${keptLabels.join("、")}（点「保存新版本」才会落库）`);
+      }else if(merged){
+        console.info("[draft] 初稿完成：当前没有未保存编辑，已按服务端版本刷新");
+        toast("豆包初稿已完成：当前没有未保存的修改，已用更完整的版本替换模板初稿");
+      }else{
+        toast("豆包初稿已完成：工厂已用更完整的版本替换模板初稿");
+      }
       setTimeout(()=>{if(token===jobDraftPollToken)$("#job-draft-progress")?.classList.add("hidden");},3000);
       return;
     }
@@ -542,13 +727,20 @@ async function pollJobDraft(jobId){
   }
 }
 async function loadTopics(){
+  const target=$("#topic-target").value;
+  const list=$("#topic-list");
+  if(list){list.dataset.state="loading";}
   try{
-    const target=$("#topic-target").value;
-    const items=await api("/api/topics");
+    const items=await viewApi("/api/topics");
     items.sort((a,b)=>(b.prediction?.predictions?.[target]?.potential_score||0)-(a.prediction?.predictions?.[target]?.potential_score||0));
-    $("#topic-list").innerHTML=items.map(x=>topicCard(x,target)).join("")||'<div class="empty-panel"><span>选题池</span><h3>选题池还是空的</h3><p>经营简报越具体，生成的选题越贴近你的账号。</p></div>';
-    updateTopicSelection();
-  }catch(e){toast(e.message,true);}
+    if(list){list.dataset.state=items.length?"ok":"empty";}
+    list.innerHTML=items.map(x=>topicCard(x,target)).join("")||'<div class="empty-panel"><span>选题池</span><h3>选题池还是空的</h3><p>经营简报越具体，生成的选题越贴近你的账号。还没有简报时，先花 3 分钟填 6 个问题。</p><button type="button" class="primary-button" data-go-profile>去填经营简报（6 问）</button></div>';
+    restoreTopicSelection();
+  }catch(e){
+    if(isViewCancelled(e))return;
+    UI.state(list,{state:"error",path:"/api/topics",step:"选题池",error:e,retry:loadTopics});
+    toast(e.message,true);
+  }
 }
 function initTopicsBatch(){
   const list=$("#topic-list"); if(!list)return;
@@ -568,7 +760,7 @@ function initTopicsBatch(){
   });
   $("#topic-batch-create")?.addEventListener("click",createSelectedTopics);
 }
-let visualLearningTimer=null, latestVisualLearning=null;
+let latestVisualLearning=null;
 function visualLearningLabel(status){
   return ({none:"尚无数据",pending:"排队中",running:"分析中",completed:"已完成",blocked:"待修 Key",failed:"分析失败",skipped:"已跳过"})[status]||status||"未知";
 }
@@ -580,18 +772,19 @@ function visualLearningHint(){
   return `已接入本批 ${learned} 张图片的视觉总结，生成时会自动参考。`;
 }
 async function loadVisualLearning(){
-  clearTimeout(visualLearningTimer);
   const panel=$("#visual-learning"); if(!panel)return;
   try{
-    const data=await api("/api/visual-summary/latest");
+    const data=await viewApi("/api/visual-summary/latest");
     latestVisualLearning=data||null;
     renderVisualLearning(data);
-    if(["pending","running"].includes(data?.status)){
-      visualLearningTimer=setTimeout(loadVisualLearning,3000);
-    }
+    // 分析中的批次每 3 秒跟进一次；跑完就停，页面隐藏时由统一调度器自动暂停。
+    if(["pending","running"].includes(data?.status))startPolling("visualLearning",loadVisualLearning,3000);
+    else stopPolling("visualLearning");
   }catch(error){
-    const body=$("#visual-learning-body");
-    if(body)body.innerHTML=`<p class="muted">${escapeHtml(error.message)}</p>`;
+    if(isViewCancelled(error))return;
+    stopPolling("visualLearning");
+    UI.state($("#visual-learning-body"),{state:"error",path:error.path||"/api/visual-summary/latest",step:"视觉学习",error,retry:loadVisualLearning});
+    toast(`视觉学习加载失败：${error.message}`,true);
   }
 }
 function renderVisualLearning(data){
@@ -656,13 +849,128 @@ async function reanalyzeVisualLearning(){
     const data=await api(`/api/collection/runs/${encodeURIComponent(latestVisualLearning.run_id)}/visual-analysis`,{method:"POST"});
     renderVisualLearning(data);
     toast("已重新开始分析本批图片");
-    visualLearningTimer=setTimeout(loadVisualLearning,2000);
+    startPolling("visualLearning",loadVisualLearning,3000);
   }catch(error){toast(error.message,true);}
   finally{if(button)button.disabled=false;}
 }
 $("#visual-reanalyze")?.addEventListener("click",reanalyzeVisualLearning);
-async function loadJobs(){try{const jobs=await api("/api/jobs");const kept=currentJob?jobs.find(job=>Number(job.id)===Number(currentJob.id)):null;currentJob=kept||jobs[0]||null;if(currentJob)renderJob(currentJob);else{$("#job-empty").classList.remove("hidden");$("#job-editor").classList.add("hidden");}}catch(e){toast(e.message,true);}}
-function renderJob(job){if(currentJob&&Number(currentJob.id)!==Number(job.id)){jobDraftPollToken+=1;currentImageSetPlan=null;renderImageSetPlan(null);}const vr=$("#vision-result");if(vr){vr.hidden=true;vr.innerHTML="";}$("#job-draft-progress")?.classList.add("hidden");selectedCoverUrl="";selectedAssetName="";$("#job-empty").classList.add("hidden");$("#job-editor").classList.remove("hidden");$("#job-id").textContent=`任务 #${job.id}`;$("#job-topic").textContent=job.topic_title;$("#job-title").value=job.selected_title;$("#job-hook").value=job.selected_hook;$("#job-body").value=job.body;renderFactoryPrediction(job.prediction);schedulePrediction();renderPreview();loadFactoryImages();}
+// 未保存编辑保护：编辑器里的标题/钩子/正文一旦改过，任何刷新都不得静默覆盖。
+// 覆盖三处：同任务刷新（renderJob 守卫）、跨任务切换（discard-modal 二次确认）、
+// 关页/刷新（beforeunload，仅在脏时挂载）。脏状态同时显示在编辑器顶部与保存按钮上。
+let jobDirty=false, renderedJobId=null, jobEmptyHtml="";
+let pendingJobSwitch=null;
+// 细粒度记录「哪些字段是用户亲手改的」：初稿完成后只补全没改过的字段（R4-06）。
+const jobDraftTouched=new Set();
+const JOB_FIELD_LABELS={title:"标题",hook:"钩子",body:"正文"};
+function jobTouchedLabels(){
+  return Object.keys(JOB_FIELD_LABELS).filter(key=>jobDraftTouched.has(key)).map(key=>JOB_FIELD_LABELS[key]);
+}
+function jobBeforeUnload(event){
+  event.preventDefault();
+  event.returnValue="";
+  return "";
+}
+function syncJobDirtyUi(){
+  const flag=$("#job-dirty-flag");
+  if(flag)flag.classList.toggle("hidden",!jobDirty);
+  const save=$("#save-job");
+  if(save){save.disabled=!jobDirty;save.setAttribute("aria-disabled",jobDirty?"false":"true");}
+}
+function markJobDirty(){
+  if(!jobDirty){
+    jobDirty=true;
+    window.addEventListener("beforeunload",jobBeforeUnload);
+  }
+  const editor=$("#job-editor"); if(editor)editor.dataset.dirty="true";
+  syncJobDirtyUi();
+}
+function clearJobDirty(){
+  jobDirty=false;
+  jobDraftTouched.clear();
+  window.removeEventListener("beforeunload",jobBeforeUnload);
+  const editor=$("#job-editor"); if(editor)delete editor.dataset.dirty;
+  syncJobDirtyUi();
+}
+// 需要确认的场景：草稿属于当前渲染的任务，而目标任务不是它。同任务不打扰。
+function jobDraftWouldBeLost(nextId){
+  if(!jobDirty)return false;
+  return renderedJobId===null||Number(renderedJobId)!==Number(nextId);
+}
+// 返回 Promise<boolean>：true = 可以继续切换（用户已明确放弃草稿）。
+function confirmDiscardJobDraft(nextId){
+  if(!jobDraftWouldBeLost(nextId))return Promise.resolve(true);
+  if(pendingJobSwitch)return pendingJobSwitch.promise;
+  const deferred={};
+  deferred.promise=new Promise(resolve=>{deferred.resolve=resolve;});
+  pendingJobSwitch=deferred;
+  showModal("discard-modal");
+  setTimeout(()=>$("#discard-cancel")?.focus(),0);
+  return deferred.promise;
+}
+function settleJobDraftSwitch(discard){
+  const pending=pendingJobSwitch;
+  pendingJobSwitch=null;
+  hideModal("discard-modal");
+  if(discard)clearJobDirty();
+  if(pending)pending.resolve(Boolean(discard));
+}
+$("#discard-cancel")?.addEventListener("click",()=>settleJobDraftSwitch(false));
+$("#discard-confirm")?.addEventListener("click",()=>settleJobDraftSwitch(true));
+$("#discard-modal")?.addEventListener("keydown",event=>{
+  if(event.key==="Escape"&&pendingJobSwitch){event.stopPropagation();settleJobDraftSwitch(false);}
+});
+document.addEventListener("DOMContentLoaded",syncJobDirtyUi);
+async function loadJobs(){
+  const empty=$("#job-empty");
+  if(empty&&!jobEmptyHtml&&empty.dataset.placeholder!=="error")jobEmptyHtml=empty.innerHTML;
+  try{
+    const jobs=await viewApi("/api/jobs");
+    const kept=currentJob?jobs.find(job=>Number(job.id)===Number(currentJob.id)):null;
+    const next=kept||jobs[0]||null;
+    // 切任务前先确认：用户点「留下继续编辑」时，当前任务与草稿都保持不动。
+    if(next&&!(await confirmDiscardJobDraft(next.id)))return;
+    currentJob=next;
+    if(currentJob){
+      renderJob(currentJob);
+    }else{
+      if(empty){
+        if(jobEmptyHtml&&empty.dataset.placeholder==="error"){empty.innerHTML=jobEmptyHtml;delete empty.dataset.placeholder;}
+        empty.classList.remove("hidden");
+      }
+      $("#job-editor").classList.add("hidden");
+    }
+  }catch(e){
+    // 接口失败不再伪装成空态：写出失败接口、原因与重试，且完全不碰编辑器里的未保存草稿。
+    if(isViewCancelled(e))return;
+    if(empty){
+      empty.dataset.placeholder="error";
+      empty.innerHTML=`<article class="result-card error"><div class="meta"><span class="tag">加载失败</span><span>任务列表</span><span>${escapeHtml(e.path||"/api/jobs")}</span></div><h3>任务列表读取失败</h3><p class="muted">${escapeHtml(e.detail||e.message)}</p><button type="button" class="text-button" data-job-retry>重试</button></article>`;
+      empty.classList.remove("hidden");
+      empty.querySelector("[data-job-retry]")?.addEventListener("click",loadJobs);
+    }
+    toast(e.message,true);
+  }
+}
+function renderJob(job, options={}){
+  const force=!!options.force;
+  // mergeDraft：后台把任务补全了（初稿完成），但用户手里有未保存编辑时，
+  // 只把「用户没碰过的字段」换成新值，已编辑字段保留用户输入，并且保留脏状态。
+  const mergeDraft=!!options.mergeDraft;
+  const sameJob=renderedJobId!==null&&Number(renderedJobId)===Number(job.id);
+  if(sameJob&&jobDirty&&!force&&!mergeDraft)return false;
+  // 跨任务且有未保存草稿：确认交给 loadJobs / 建任务入口（异步），这里绝不静默覆盖。
+  if(!force&&!mergeDraft&&jobDraftWouldBeLost(job.id))return false;
+  if(currentJob&&Number(currentJob.id)!==Number(job.id)){jobDraftPollToken+=1;currentImageSetPlan=null;renderImageSetPlan(null);}const vr=$("#vision-result");if(vr){vr.hidden=true;vr.innerHTML="";}$("#job-draft-progress")?.classList.add("hidden");selectedCoverUrl="";selectedAssetName="";$("#job-empty").classList.add("hidden");$("#job-editor").classList.remove("hidden");$("#job-id").textContent=`任务 #${job.id}`;$("#job-topic").textContent=job.topic_title;
+  // 合并模式下，用户亲手改过的字段不写回服务端值（R4-06：轮询完成不再静默覆盖）。
+  const keepUserField=mergeDraft&&jobDirty&&sameJob;
+  const writeField=(selector,key,value)=>{if(keepUserField&&jobDraftTouched.has(key))return;const el=$(selector);if(el)el.value=value??"";};
+  writeField("#job-title","title",job.selected_title);
+  writeField("#job-hook","hook",job.selected_hook);
+  writeField("#job-body","body",job.body);
+  renderFactoryPrediction(job.prediction);schedulePrediction();renderPreview();loadFactoryImages();renderedJobId=Number(job.id);
+  // 合并时用户还有没保存的内容：脏状态与「未保存」标记必须留着。
+  if(!(keepUserField&&jobDirty))clearJobDirty();
+}
 function renderFactoryPrediction(prediction){
   if(!prediction)return;
   $("#prediction-headline").textContent=`当前更偏向${prediction.dominant_potential_label}排序分`;
@@ -687,16 +995,17 @@ async function refreshPrediction(){
       platform:"xiaohongshu",content_format:"image_text",stage:"draft"
     })});
     if(requestId===predictionRequestId)renderFactoryPrediction(result.prediction);
-  }catch(e){if(requestId===predictionRequestId)$("#prediction-headline").textContent="预测暂时不可用";}
+  }catch(e){if(requestId===predictionRequestId)$("#prediction-headline").textContent="初评暂时不可用";}
 }
-["#job-title","#job-hook","#job-body"].forEach(selector=>$(selector).addEventListener("input",schedulePrediction));
-$("#save-job").addEventListener("click",async()=>{if(!currentJob)return;try{currentJob=await api(`/api/jobs/${currentJob.id}`,{method:"PATCH",body:JSON.stringify({selected_title:$("#job-title").value,selected_hook:$("#job-hook").value,body:$("#job-body").value,status:"drafting"})});renderFactoryPrediction(currentJob.prediction);toast("已保存新版本并更新规则初评");}catch(e){toast(e.message,true);}});
+[["#job-title","title"],["#job-hook","hook"],["#job-body","body"]].forEach(([selector,key])=>$(selector).addEventListener("input",()=>{jobDraftTouched.add(key);markJobDirty();schedulePrediction();}));
+$("#save-job").addEventListener("click",async()=>{if(!currentJob)return;try{currentJob=await api(`/api/jobs/${currentJob.id}`,{method:"PATCH",body:JSON.stringify({selected_title:$("#job-title").value,selected_hook:$("#job-hook").value,body:$("#job-body").value,status:"drafting"})});renderFactoryPrediction(currentJob.prediction);clearJobDirty();toast("已保存新版本并更新规则初评");}catch(e){toast(e.message,true);}});
 $("#go-publish-center")?.addEventListener("click",async()=>{
   if(!currentJob)return toast("请先创建或选择一篇内容",true);
   const id=currentJob.id;
   const button=$("#go-publish-center"); if(button)button.disabled=true;
   try{
     currentJob=await api(`/api/jobs/${id}`,{method:"PATCH",body:JSON.stringify({selected_title:$("#job-title").value,selected_hook:$("#job-hook").value,body:$("#job-body").value})});
+    clearJobDirty();
     pendingPublishJobId=String(id);
     showView("publish");
   }catch(error){toast(error.message,true);}
@@ -711,22 +1020,22 @@ function renderWebModelRun(run){
   $("#run-web-model").disabled=!run.terminal;
 }
 function startWebModelPolling(){
-  clearInterval(webModelPoller);
-  webModelPoller=setInterval(async()=>{
+  stopPolling("webModel");
+  startPolling("webModel",async()=>{
     if(!currentWebModelRun)return;
     try{
       currentWebModelRun=await api(`/api/web-models/runs/${currentWebModelRun.id}`);
       renderWebModelRun(currentWebModelRun);
       if(currentWebModelRun.terminal){
-        clearInterval(webModelPoller);
+        stopPolling("webModel");
         if(currentWebModelRun.status==="completed"){
           const jobs=await api("/api/jobs");
           currentJob=jobs.find(job=>job.id===currentJob.id)||currentJob;
-          renderJob(currentJob);
+          renderJob(currentJob,{force:true});
           toast("网页 AI 已完成并回填新版本");
         }else toast(currentWebModelRun.message,true);
       }
-    }catch(e){clearInterval(webModelPoller);$("#run-web-model").disabled=false;toast(e.message,true);}
+    }catch(e){stopPolling("webModel");$("#run-web-model").disabled=false;toast(e.message,true);}
   },2000);
 }
 $("#run-web-model").addEventListener("click",async()=>{
@@ -756,6 +1065,10 @@ function goPublishStep(step){
 function updatePublishFormHint(){
   const hint=$("#publish-run-hint");
   if(!hint)return;
+  if(currentPublishSession?.terminal){
+    hint.textContent="上一次会话已结束；下方选择的模式只影响下一次发布。";
+    return;
+  }
   const form=currentPublishForm();
   const mode=$("#publish-run-mode")?.value||"dry_run";
   if(form==="image_only"){
@@ -804,7 +1117,7 @@ function renderPublishJobs(){
   }
   if(count)count.textContent=filtered.length>6?`${filtered.length} 篇 · 显示最近 6 篇`:`${filtered.length} 篇`;
   if(!jobs.length){
-    list.innerHTML='<div class="result-card muted">还没有内容任务。先到内容工厂创建一篇，再回来发布。</div>';
+    list.innerHTML='<div class="result-card muted"><span>还没有内容任务。</span><p>先到内容工厂创建一篇，或先去选题工作台挑一张选题卡，再回来发布。</p><div class="empty-actions"><button type="button" class="primary-button" data-view="factory">去内容工厂创建</button><button type="button" class="text-button" data-view="trends">先去选题</button></div></div>';
     return;
   }
   list.innerHTML=jobs.map(job=>{
@@ -896,14 +1209,16 @@ function fillPublishEditor(job){
   renderPublishIssues();
   if($("#asset-grid")&&!job.cover_url)$("#asset-grid").innerHTML="";
 }
-function selectPublishJob(id){
+async function selectPublishJob(id){
   const job=publishJobById(id);
   if(!job)return;
+  // 编辑中的草稿未保存时，先问一句再切换，避免把正文改到一半切任务就丢了。
+  if(!(await confirmDiscardJobDraft(job.id)))return;
   publishSelectedJobId=String(job.id);
   currentJob={...job,selected_title:job.title,selected_hook:"",topic_title:job.title,tags:job.tags||[]};
   fillPublishEditor(job);
   if(currentPublishSession&&String(currentPublishSession.content_job_id)!==String(job.id)){
-    currentPublishSession=null;clearInterval(publishPoller);renderSession(null);
+    currentPublishSession=null;stopPolling("publish");renderSession(null);
   }
   renderPublishJobs();
   renderPublishReadiness();
@@ -911,9 +1226,9 @@ function selectPublishJob(id){
   document.dispatchEvent(new CustomEvent("jicreate:publish-job",{detail:{jobId:job.id}}));
 }
 async function loadPublishCenter(){
-  clearInterval(publishPoller);
+  stopPolling("publish");
   try{
-    publishWorkbench=await api("/api/publish/workbench");
+    publishWorkbench=await viewApi("/api/publish/workbench");
     populateSavedAccounts(publishWorkbench?.saved_accounts, publishWorkbench?.default_publish_account_key);
     const modeSelect=$("#publish-run-mode");
     const autoPublish=publishWorkbench?.safety?.auto_publish!==false;
@@ -928,7 +1243,7 @@ async function loadPublishCenter(){
     if(initial)selectPublishJob(initial);
     else{
       currentJob=null;publishSelectedJobId=null;
-      if($("#publish-job-list"))$("#publish-job-list").innerHTML='<div class="result-card muted">还没有内容任务。先到内容工厂创建一篇，再回来发布。</div>';
+      if($("#publish-job-list"))$("#publish-job-list").innerHTML='<div class="result-card muted"><span>还没有内容任务。</span><p>先到内容工厂创建一篇，或先去选题工作台挑一张选题卡，再回来发布。</p><div class="empty-actions"><button type="button" class="primary-button" data-view="factory">去内容工厂创建</button><button type="button" class="text-button" data-view="trends">先去选题</button></div></div>';
       renderPublishReadiness();
     }
     if(active){
@@ -942,8 +1257,9 @@ async function loadPublishCenter(){
     goPublishStep(active?3:(requested?2:(publishStep||1)));
     pendingPublishJobId=null;
   }catch(error){
+    if(isViewCancelled(error))return;
     const list=$("#publish-job-list");
-    if(list)list.innerHTML=`<div class="result-card error">发布工作台读取失败：${escapeHtml(error.message)}</div>`;
+    if(list)UI.state(list,{state:"error",path:error.path||"/api/publish/workbench",step:"发布工作台",error,retry:loadPublishCenter});
     toast(error.message,true);
   }
 }
@@ -1105,6 +1421,7 @@ async function adoptPolishSuggestion(scope){
       currentJob={...currentJob,...updated,selected_title:suggestion.title||currentJob.selected_title,body:suggestion.body||currentJob.body,tags:suggestion.tags||[]};
       if($("#job-title"))$("#job-title").value=currentJob.selected_title;
       if($("#job-body"))$("#job-body").value=currentJob.body;
+      clearJobDirty();
       renderPreview();
       toast("已采用豆包建议并保存");
     }catch(error){toast(error.message,true);return;}
@@ -1116,7 +1433,20 @@ async function adoptPolishSuggestion(scope){
 $("#publish-blockers")?.addEventListener("click",event=>{
   if(event.target.closest("[data-go-factory]"))showView("factory");
 });
-$("#publish-job-search")?.addEventListener("input",renderPublishJobs);
+// 搜索框防抖：每敲一个字就全量重渲染列表会打断中文输入法候选，也会白跑 filter。
+// 组合输入（中文候选阶段）期间不触发，组合结束后再按 180ms 防抖渲染。
+let publishSearchTimer=null, publishSearchComposing=false;
+function schedulePublishJobRender(){
+  if(publishSearchComposing)return;
+  clearTimeout(publishSearchTimer);
+  publishSearchTimer=setTimeout(renderPublishJobs,180);
+}
+$("#publish-job-search")?.addEventListener("compositionstart",()=>{publishSearchComposing=true;});
+$("#publish-job-search")?.addEventListener("compositionend",()=>{
+  publishSearchComposing=false;
+  schedulePublishJobRender();
+});
+$("#publish-job-search")?.addEventListener("input",schedulePublishJobRender);
 $("#publish-job-list")?.addEventListener("click",event=>{
   const card=event.target.closest("[data-publish-job]");
   if(card){selectPublishJob(card.dataset.publishJob);goPublishStep(2);}
@@ -1143,7 +1473,7 @@ $("#factory-polish-copy")?.addEventListener("click",()=>requestPolish("factory")
 async function loadAssets(){
   if(!currentJob)return;
   try{
-    const data=await api(`/api/jobs/${currentJob.id}/asset-summary`);
+    const data=await viewApi(`/api/jobs/${currentJob.id}/asset-summary`);
     const items=Array.isArray(data.items)?data.items:[];
     const selected=items.filter(item=>item.selected);
     const cover=selected.find(item=>item.is_cover)||selected[0];
@@ -1153,7 +1483,11 @@ async function loadAssets(){
       ? `<p class="form-hint">已选 ${selected.length} 张，封面为第 1 张；排序/删除请在内容工厂的「素材清单」调整。</p><div class="asset-grid-inner">${selected.map(item=>`<figure class="asset-thumb${item.is_cover?" is-cover":""}"><img src="${escapeAttr(item.url)}" alt="${escapeAttr(item.name)}"><figcaption>${item.is_cover?"封面":escapeHtml(item.role||item.name)}</figcaption></figure>`).join("")}</div>`
       : '<div class="result-card muted">还没有选中的图片。先在内容工厂配图并选入发布包。</div>';
     renderPublishPreview();
-  }catch(error){toast(error.message,true);}
+  }catch(error){
+    if(isViewCancelled(error))return;
+    UI.state($("#asset-grid"),{state:"error",path:error.path||`/api/jobs/${currentJob?.id}/asset-summary`,step:"发布包素材",error,retry:loadAssets});
+    toast(error.message,true);
+  }
 }
 $("#publish-images").addEventListener("change",async event=>{
   if(!currentJob)return toast("请先创建内容任务",true);const files=[...event.target.files];if(!files.length)return;
@@ -1207,6 +1541,34 @@ async function startPublishSession({fromPhone=false}={}){
   }finally{publishStarting=false;}
 }
 $("#prepare-publish")?.addEventListener("click",()=>startPublishSession({fromPhone:false}));
+// 发布结果卡的三个动作：重试/重新开始、查看诊断、去回填。
+$("#publish-outcome")?.addEventListener("click",async event=>{
+  const button=event.target.closest("[data-publish-outcome]");
+  if(!button)return;
+  const action=button.dataset.publishOutcome;
+  if(action==="retry"||action==="restart"){
+    if(action==="retry"&&!publishStageRetryable(currentPublishSession)){
+      toast("这次失败不能直接重试，请先按上面的说明核对平台",true);
+      return;
+    }
+    button.disabled=true;
+    const started=await startPublishSession({fromPhone:false});
+    button.disabled=false;
+    if(!started)toast("重试没有启动，请先处理上面提示的阻塞",true);
+    return;
+  }
+  if(action==="diagnose"){
+    toast("发布失败诊断在日志目录 data/logs/launch_errors/ 下，把最新一份文件发给维护者即可定位。");
+    return;
+  }
+  if(action==="recovery"){
+    const advanced=document.querySelector("details.publish-advanced");
+    if(advanced)advanced.open=true;
+    if(typeof window.loadPublishRecovery==="function")window.loadPublishRecovery();
+    const list=$("#recovery-list");
+    if(list)list.scrollIntoView({block:"center"});
+  }
+});
 $("#download-publish-package")?.addEventListener("click",()=>{
   if(!currentJob)return toast("请先选择一篇内容",true);
   if(!Number(currentJob.image_count||0))return toast("这篇内容还没有图片，无法生成发布包",true);
@@ -1214,6 +1576,70 @@ $("#download-publish-package")?.addEventListener("click",()=>{
 });
 function statusLabel(status){return({starting:"正在启动",opening_creator:"正在打开发布页",filling:"正在填写",waiting_login:"等待登录新账号",ready_for_confirmation:"等待人工确认",publishing:"正在发布",published:"发布成功",needs_login:"需要重新登录",failed:"发布准备失败",result_unknown:"发布结果待核对",cancelled:"会话已取消"})[status]||status;}
 function publishSessionPayload(data){return data?.session||data;}
+// 发布失败阶段 → 用户看得懂的中文名。后端写在 publish_sessions.error_stage
+// （app/publish_runtime/**、app/services/publisher.py），前端只做展示，不擅自新增阶段。
+const PUBLISH_STAGE_LABELS={
+  open:"打开小红书发布页",
+  prepare:"准备发布内容",
+  upload:"上传图片",
+  launch_browser:"启动浏览器",
+  publish:"提交发布",
+  verify:"核对发布结果",
+  inject_account_cookies:"注入账号登录态",
+  switch_account:"切换登录账号",
+  creator_identity:"读取账号身份",
+  submit_unavailable:"等待发布入口可用",
+  publish_request_missing:"发布页缺少内容",
+  publish_response:"发布接口返回异常",
+  result_check:"核对发布结果",
+  recovery:"回收已发布内容",
+};
+// 只有「还没点提交」的阶段才允许原地重试：提交之后的阶段重试有重复发布风险。
+const PUBLISH_STAGE_RETRYABLE=new Set(["open","prepare","upload","launch_browser","creator_identity","inject_account_cookies","switch_account","submit_unavailable","publish_request_missing"]);
+function publishStageLabel(stage){
+  if(!stage)return "未记录阶段";
+  return PUBLISH_STAGE_LABELS[stage]||`未知阶段（${stage}）`;
+}
+function publishStageRetryable(session){
+  if(!session||session.status!=="failed")return false;
+  return PUBLISH_STAGE_RETRYABLE.has(String(session.error_stage||""));
+}
+// 发布结果卡：四个终态各自说话，兜底分支不允许出现与结果矛盾的文案。
+function renderPublishOutcome(session){
+  const box=$("#publish-outcome");
+  if(!box)return;
+  const status=session&&session.status;
+  const terminal=!!(session&&(session.terminal||["published","failed","cancelled","result_unknown"].includes(status)));
+  if(!terminal){box.className="publish-outcome hidden";box.innerHTML="";return;}
+  const stageRaw=String(session.error_stage||"");
+  const failure=String(session.failure_code||"");
+  const retryable=publishStageRetryable(session);
+  let tone="info",title="",body="",actions="";
+  if(status==="published"){
+    tone="ok";
+    title="已发布";
+    body="这篇已经提交到小红书。请在 24 小时、72 小时、7 天后回填真实数据，复盘才有样本。";
+    actions='<button type="button" class="primary-button" data-publish-outcome="recovery">去回填发布结果</button>';
+  }else if(status==="failed"){
+    tone="error";
+    title="发布失败";
+    body=`失败阶段：${escapeHtml(publishStageLabel(stageRaw))}${failure?` · 代码 ${escapeHtml(failure)}`:""}。${retryable?"这次失败发生在提交之前，可以重试。":"这次失败可能发生在提交之后，先核对平台再决定是否重试。"}`;
+    if(stageRaw==="launch_browser")body+=" 浏览器被本机安全软件拦截时也可能出现这个阶段，系统已自动重试 2 次。";
+    actions=`${retryable?'<button type="button" class="primary-button" data-publish-outcome="retry">重试发布</button>':""}<button type="button" class="text-button" data-publish-outcome="diagnose">查看诊断</button>`;
+  }else if(status==="cancelled"){
+    tone="info";
+    title="会话已取消";
+    body="这次没有发布任何内容，也没有产生笔记。可以直接重新开始。";
+    actions='<button type="button" class="primary-button" data-publish-outcome="restart">重新开始</button>';
+  }else{
+    tone="warn";
+    title="发布结果未知";
+    body="提交后没能确认平台的返回结果。请到小红书后台人工核对；系统不会自动重试，避免重复发布。";
+    actions='<button type="button" class="primary-button" data-publish-outcome="recovery">记录核对结果</button>';
+  }
+  box.className=`publish-outcome ${tone}`;
+  box.innerHTML=`<div class="publish-outcome-body"><b>${escapeHtml(title)}</b><p>${body}</p></div><div class="publish-outcome-actions">${actions}</div>`;
+}
 function populateSavedAccounts(items, defaultKey=""){
   const select=$("#publish-saved-account");
   if(!select)return;
@@ -1258,7 +1684,7 @@ function openFinalPublishConfirm(){
   if(!currentPublishSession.account_browser_confirmed)return openBrowserAccountPrompt(currentPublishSession);
   if($("#confirm-check"))$("#confirm-check").checked=false;
   if($("#confirm-publish"))$("#confirm-publish").disabled=true;
-  $("#confirm-modal").classList.remove("hidden");
+  showModal("confirm-modal");
 }
 function renderSession(s){
   const state=$("#publish-session-state"),message=$("#publish-session-message"),light=$("#gate-light"),shot=$("#publish-session-shot");
@@ -1280,6 +1706,7 @@ function renderSession(s){
     if(confirmBox){confirmBox.checked=false;confirmBox.dataset.creator="";}
   };
   if(!s){
+    renderPublishOutcome(null);
     if(state)state.textContent="尚未启动";
     if(message)message.textContent="选择内容并启动后，这里会显示进度。";
     if(finalState)finalState.textContent="待启动";
@@ -1310,7 +1737,15 @@ function renderSession(s){
     phoneButton.textContent=s.account_browser_confirmed?"确认并发布到小红书 →":"发布到小红书 →";
   }
   if(phoneHint){
-    if(s.mode==="dry_run")phoneHint.textContent="演练模式不会出现发布按钮。";
+    if(s.terminal){
+      if(s.status==="published")phoneHint.textContent="已发布完成，不需要再点发布。";
+      else if(s.status==="failed")phoneHint.textContent=publishStageRetryable(s)
+        ?"这次没有发出去，可以按失败卡里的建议重试。"
+        :"可能已经产生平台记录，先别重复发布；按失败卡核对平台状态。";
+      else if(s.status==="cancelled")phoneHint.textContent="会话已取消，没有任何内容被发布。";
+      else phoneHint.textContent="结果待人工核对，先别重复发布。";
+    }
+    else if(s.mode==="dry_run")phoneHint.textContent="演练模式不会出现发布按钮。";
     else if(s.status==="waiting_login")phoneHint.textContent="浏览器正在等待登录新账号，登录完成后会重新读取账号。";
     else if(liveReady&&s.account_browser_confirmed)phoneHint.textContent="账号已确认，点击后还会再弹一次最终确认。";
     else if(liveReady)phoneHint.textContent="先确认浏览器里的账号，再进入最终发布确认。";
@@ -1347,36 +1782,52 @@ function renderSession(s){
   if($("#cancel-publish"))$("#cancel-publish").disabled=!!s.terminal;
   const hint=$("#publish-run-hint");
   if(hint){
-    if(s.mode==="dry_run"&&s.status==="ready_for_confirmation")hint.textContent="演练完成：已按正式页面填表并截图，未提交任何内容。";
+    if(s.terminal){
+      if(s.status==="published")hint.textContent="已发布：结果卡里的回填入口会带你到回收区。";
+      else if(s.status==="failed")hint.textContent="这次没有发布成功，失败阶段与可重试性见下方结果卡。";
+      else if(s.status==="cancelled")hint.textContent="会话已取消，未发布任何内容。";
+      else hint.textContent="结果未知：请到小红书后台人工核对，系统不会自动重发。";
+    }
+    else if(s.mode==="dry_run"&&s.status==="ready_for_confirmation")hint.textContent="演练完成：已按正式页面填表并截图，未提交任何内容。";
     else if(s.mode!=="dry_run"&&s.status==="ready_for_confirmation")hint.textContent="已填好发布页，先确认浏览器账号，再点手机下方「发布到小红书」完成最终确认。";
     else if(s.status==="waiting_login")hint.textContent="已保存上一个账号的登录状态，请在弹出的浏览器里登录新账号；登录后会自动继续。";
     else if(s.status==="result_unknown")hint.textContent="结果未知：请到平台人工核对，系统不会自动重发。";
+    else updatePublishFormHint();
   }
   const finalHint=$("#publish-final-hint");
   if(finalHint){
-    if(s.mode==="dry_run")finalHint.textContent="演练不会产生真实笔记；核对截图后点「取消会话」即可结束。";
+    if(s.terminal){
+      if(s.status==="published")finalHint.textContent="已发布：24h / 72h / 7d 后到下方「回收」区回填真实数据。";
+      else if(s.status==="failed")finalHint.textContent=publishStageRetryable(s)
+        ?"发布没有完成，详情见上方失败卡；确认后点「重试发布」。"
+        :"发布没有完成，这个阶段不建议自动重试；先按失败卡提示人工核对平台。";
+      else if(s.status==="cancelled")finalHint.textContent="会话已取消，没有任何内容被发布。";
+      else finalHint.textContent="结果未知：请到小红书后台核对，系统不会自动重试。";
+    }
+    else if(s.mode==="dry_run")finalHint.textContent="演练不会产生真实笔记；核对截图后点「取消会话」即可结束。";
     else if(s.status==="ready_for_confirmation")finalHint.textContent="发布按钮在手机预览下方；点击后先确认账号，再进入最终确认。";
     else if(s.status==="waiting_login")finalHint.textContent="浏览器等待登录新账号，登录完成后会自动重新填表。";
     else finalHint.textContent="正式提交前，系统会再弹一次确认。";
   }
+  renderPublishOutcome(s);
   maybePromptBrowserAccount(s);
   renderPublishReadiness();
 }
 function startPublishPolling(){
-  clearInterval(publishPoller);
-  publishPoller=setInterval(async()=>{
+  stopPolling("publish");
+  startPolling("publish",async()=>{
     if(!currentPublishSession)return;
     try{
       const detail=await api(`/api/publish/sessions/${currentPublishSession.id}`);
       currentPublishSession=publishSessionPayload(detail);
       renderSession(currentPublishSession);
       if(currentPublishSession.terminal){
-        clearInterval(publishPoller);
+        stopPolling("publish");
         const sessions=await api("/api/publish/sessions?limit=50").catch(()=>null);
         if(sessions)renderPublishHistory(sessions);
         await loadPublishCenter();
       }
-    }catch(error){clearInterval(publishPoller);renderPublishReadiness();}
+    }catch(error){stopPolling("publish");renderPublishReadiness();}
   },2000);
 }
 function renderPublishHistory(items){
@@ -1431,11 +1882,11 @@ $("#publish-account-confirm")?.addEventListener("change",()=>{
   $("#open-confirm").disabled=!(checked&&currentPublishSession.account_browser_confirmed&&currentPublishSession.mode!=="dry_run"&&!currentPublishSession.terminal);
 });
 $("#open-confirm").addEventListener("click",openFinalPublishConfirm);
-$("#close-confirm").addEventListener("click",()=>$("#confirm-modal").classList.add("hidden"));
+$("#close-confirm").addEventListener("click",()=>hideModal("confirm-modal"));
 $("#confirm-check").addEventListener("change",event=>$("#confirm-publish").disabled=!event.target.checked);
 $("#confirm-publish").addEventListener("click",async()=>{
   if(!currentPublishSession||!$("#confirm-check").checked)return;
-  try{currentPublishSession=publishSessionPayload(await api(`/api/publish/sessions/${currentPublishSession.id}/confirm`,{method:"POST",body:JSON.stringify({confirmation:"CONFIRM_PUBLISH",creator_confirmed:true,creator_name:currentPublishSession.creator_name||""})}));$("#confirm-modal").classList.add("hidden");renderSession(currentPublishSession);toast("已确认，正在执行真实发布");startPublishPolling();}
+  try{currentPublishSession=publishSessionPayload(await api(`/api/publish/sessions/${currentPublishSession.id}/confirm`,{method:"POST",body:JSON.stringify({confirmation:"CONFIRM_PUBLISH",creator_confirmed:true,creator_name:currentPublishSession.creator_name||""})}));hideModal("confirm-modal");renderSession(currentPublishSession);toast("已确认，正在执行真实发布");startPublishPolling();}
   catch(e){toast(e.message,true);}
 });
 
@@ -1446,8 +1897,28 @@ function skipOnboarding(){
   // 仅保留自动化测试的显式旁路；不再允许用户通过 localStorage 跳过 Key 配置。
   return new URLSearchParams(location.search).get("skip_onboarding")==="1";
 }
-function showModal(id){const el=$("#"+id);if(el)el.classList.remove("hidden");}
-function hideModal(id){const el=$("#"+id);if(el)el.classList.add("hidden");}
+// 弹窗焦点管理：打开时记住触发元素、聚焦第一个可操作项并用 ui.js 的 trapFocus 困住 Tab；
+// 关闭时解除陷阱并把焦点还给触发元素，键盘用户不会掉到页面顶部。
+const modalFocus=new Map();
+const MODAL_PANEL='[role="dialog"],.confirm-modal,.provider-modal,.account-modal,.onboarding-modal';
+const MODAL_FOCUSABLE='a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+function showModal(id){
+  const el=$("#"+id); if(!el)return;
+  if(!el.classList.contains("hidden"))return;
+  const panel=el.querySelector(MODAL_PANEL)||el;
+  const first=panel.querySelector(MODAL_FOCUSABLE)||panel;
+  modalFocus.set(id,{source:document.activeElement instanceof HTMLElement?document.activeElement:null,release:typeof UI.trapFocus==="function"?UI.trapFocus(panel):null});
+  el.classList.remove("hidden");
+  if(first&&typeof first.focus==="function")first.focus();
+}
+function hideModal(id){
+  const el=$("#"+id); if(!el)return;
+  el.classList.add("hidden");
+  const entry=modalFocus.get(id); if(!entry)return;
+  modalFocus.delete(id);
+  if(typeof entry.release==="function")entry.release();
+  if(entry.source&&document.contains(entry.source)&&typeof entry.source.focus==="function")entry.source.focus();
+}
 
 function updateStyleContext(style={}){
   const el=$("#style-context"); if(!el)return;
@@ -1576,16 +2047,36 @@ async function saveProviders(){
     renderProviderState();
     if(state)state.textContent="已保存";
     toast("360 智图 Key 已保存，VLM、生图和 LLM 已同时启用");
+    renderConfigHint(null);
+    sessionStorage.removeItem("jic_create_onboarding_skipped");
     hideModal("onboarding-modal");
     setTimeout(closeProviderModal,500);
   }catch(error){if(state)state.textContent="保存失败";toast(error.message,true);}
   finally{if(button)button.disabled=false;}
 }
+// 未配置 Key 时的常驻可操作提示：onboarding 被「稍后配置」关掉后，主界面仍有入口。
+function renderConfigHint(config){
+  const hint=$("#config-hint"); if(!hint)return;
+  const needed=Boolean(config&&config.onboarding_required);
+  hint.classList.toggle("hidden",!needed);
+  if(!needed)return;
+  const textEl=$("#config-hint-text");
+  if(textEl)textEl.textContent="生图、读图与文案生成暂不可用；采集、选题、任务与复盘可以照常浏览，配置后立刻可用。";
+}
 function initWorkspace(){
   loadWorkspaceConfig().then(config=>{
-    if(config?.onboarding_required&&!skipOnboarding())showModal("onboarding-modal");
+    const skipped=sessionStorage.getItem("jic_create_onboarding_skipped")==="1";
+    if(config?.onboarding_required&&!skipOnboarding()&&!skipped)showModal("onboarding-modal");
+    if(config)renderConfigHint(config);
     if(config)loadCreatorStatus(false);
   });
+  $("#onboarding-later")?.addEventListener("click",()=>{
+    sessionStorage.setItem("jic_create_onboarding_skipped","1");
+    hideModal("onboarding-modal");
+    toast("已跳过配置：生图与文案生成暂不可用，可随时点顶部横幅补配 Key");
+  });
+  $("#config-hint-open")?.addEventListener("click",openProviderModal);
+  $("#config-hint-close")?.addEventListener("click",()=>$("#config-hint")?.classList.add("hidden"));
   $("#save-style")?.addEventListener("click",saveAccountStyle);
   $$("[data-open-providers]").forEach(btn=>btn.addEventListener("click",openProviderModal));
   $("#provider-close")?.addEventListener("click",closeProviderModal);
@@ -1599,7 +2090,7 @@ function initWorkspace(){
 // ---- 创作者数据 -----------------------------------------------------------
 async function loadCreatorStatus(autoOpen=false){
   try{
-    const status=await api("/api/creator/status");
+    const status=await viewApi("/api/creator/status");
     const chip=$("#creator-status"),message=$("#creator-message"),dataEl=$("#creator-data");
     if(chip){chip.textContent=status.configured?"已配置":"未配置";chip.className=`status-chip${status.configured?" ready":" warning"}`;}
     if(message)message.textContent=status.message;
@@ -1609,7 +2100,7 @@ async function loadCreatorStatus(autoOpen=false){
       return;
     }
     if(dataEl)dataEl.innerHTML='<div class="result-card muted">正在读取创作者平台真实数据…</div>';
-    const overview=await api("/api/creator/overview");
+    const overview=await viewApi("/api/creator/overview");
     if(overview.status==="error"||!overview.metrics){
       if(message)message.textContent=overview.message||"创作者数据读取失败";
       if(dataEl)dataEl.innerHTML=`<div class="result-card error">${escapeHtml(overview.message||"创作者数据读取失败")}<br><span class="form-hint">不会用本机推测值替代。</span></div>`;
@@ -1627,7 +2118,14 @@ async function loadCreatorStatus(autoOpen=false){
         <article><header><span>互动率</span><b>ENGAGE</b></header><strong>${rate(m.engagement_rate)}</strong><small>赞藏评转 / 曝光</small></article>
       </div>
       <p class="form-hint">${escapeHtml(m.note||"")} 共 ${num(m.notes_count)} 篇作品。</p>`;
-  }catch(error){toast(error.message,true);}
+  }catch(error){
+    if(isViewCancelled(error))return;
+    // 接口本身失败也要落到四态：写清失败接口、后端原因与重试，绝不留下永久「正在读取…」。
+    const message=$("#creator-message");
+    if(message)message.textContent="创作者数据读取失败";
+    UI.state($("#creator-data"),{state:"error",path:error.path||"/api/creator/overview",step:"创作者数据",error,retry:()=>loadCreatorStatus(false)});
+    toast(error.message,true);
+  }
 }
 async function saveCreatorCookie(){
   const cookie=$("#creator-cookie-input")?.value.trim()||"";
@@ -1647,7 +2145,7 @@ async function loadPlanner(){
   const picks=$("#planner-picks"),count=$("#planner-count");
   if(!picks)return;
   try{
-    const [trends,topics]=await Promise.all([api("/api/trends?limit=5"),api("/api/topics")]);
+    const [trends,topics]=await Promise.all([viewApi("/api/trends?limit=5"),viewApi("/api/topics")]);
     const trendItems=(trends||[]).slice().sort((a,b)=>(b.final_priority||0)-(a.final_priority||0)).slice(0,2);
     const target=$("#topic-target")?.value||"save_rate";
     const topicItems=(topics||[]).slice().sort((a,b)=>(b.prediction?.predictions?.[target]?.potential_score||0)-(a.prediction?.predictions?.[target]?.potential_score||0)).slice(0,3);
@@ -1658,9 +2156,10 @@ async function loadPlanner(){
     topicItems.forEach(item=>{
       parts.push(`<article class="planner-pick"><div class="meta"><span class="tag">选题卡</span><span>${escapeHtml(item.content_function||"内容")}</span></div><h3>${escapeHtml(item.title)}</h3><p>${escapeHtml(item.angle||item.user_problem||"")}</p><div class="planner-pick-actions"><button class="text-button" data-planner-job="${item.id}">直接成稿</button></div></article>`);
     });
-    picks.innerHTML=parts.join("")||'<div class="empty-panel"><span>NO REAL SAMPLE</span><h3>暂无真实样本</h3><p>先到信号采集拿到证据，或在上方生成选题卡；系统不会用假数据凑满 3 条。</p></div>';
+    picks.innerHTML=parts.join("")||'<div class="empty-panel"><span>NO REAL SAMPLE</span><h3>暂无真实样本</h3><p>先到信号采集拿到证据，或在上方生成选题卡；系统不会用假数据凑满 3 条。想让选题更贴身，先把经营简报填完。</p><button type="button" class="primary-button" data-go-profile>去填经营简报（6 问）</button></div>';
     if(count)count.textContent=parts.length?`${parts.length} 条`:"暂无";
   }catch(error){
+    if(isViewCancelled(error))return;
     picks.innerHTML=`<div class="result-card error">${escapeHtml(error.message)}</div>`;
   }
 }
@@ -1676,8 +2175,9 @@ $("#planner-picks")?.addEventListener("click",async event=>{
   if(jobButton){
     jobButton.disabled=true;
     try{
+      if(!(await confirmDiscardJobDraft(null))){return;}
       currentJob=await api("/api/jobs",{method:"POST",body:JSON.stringify({topic_card_id:Number(jobButton.dataset.plannerJob),background:true})});
-      toast("内容任务已创建，正在打开内容工厂");showView("factory");renderJob(currentJob);pollJobDraft(currentJob.id);
+      toast("内容任务已创建，正在打开内容工厂");showView("factory");renderJob(currentJob,{force:true});pollJobDraft(currentJob.id);
     }catch(error){toast(error.message,true);}
     finally{jobButton.disabled=false;}
   }
@@ -1765,11 +2265,15 @@ function applyAssetsPayload(data){
 async function loadFactoryImages(){
   if(!currentJob) return;
   try{
-    const data = await api(`/api/jobs/${currentJob.id}/asset-summary`);
+    const data = await viewApi(`/api/jobs/${currentJob.id}/asset-summary`);
     currentAssets = Array.isArray(data.items) ? data.items : [];
     currentAssetSummary = data.summary || {};
     renderAssetManager(); syncAssetCover(); renderPreview(); renderPublishPreview();
-  }catch(error){toast(error.message,true);}
+  }catch(error){
+    if(isViewCancelled(error))return;
+    UI.state($("#factory-images"),{state:"error",path:error.path||`/api/jobs/${currentJob?.id}/asset-summary`,step:"素材清单",error,retry:loadFactoryImages});
+    toast(error.message,true);
+  }
 }
 function renderAssetManager(){
   const grid = $("#factory-images"); if(!grid) return;
@@ -1806,7 +2310,6 @@ function renderAssetManager(){
         <button type="button" class="text-button" data-asset-down="${id}" ${index === currentAssets.length - 1 ? "disabled" : ""}>↓</button>
         <button type="button" class="text-button danger-text" data-asset-delete="${id}">删除</button>
       </div>
-      <span class="asset-ai-tag ${item.has_ai_label ? "ok" : "warn"}">${item.has_ai_label ? "AI 标识已加" : "AI 标识待补"}</span>
     </article>`;
   }).join("");
 }
@@ -1913,15 +2416,6 @@ $("#asset-cleanup")?.addEventListener("click", async () => {
     const data = await api(`/api/jobs/${currentJob.id}/assets/cleanup`, {method:"POST"});
     toast(`已清理 ${Number(data.count || 0)} 张未选图片`);
     await loadFactoryImages();
-  }catch(error){toast(error.message,true);}
-});
-$("#asset-apply-labels")?.addEventListener("click", async () => {
-  if(!currentJob) return;
-  try{
-    const data = await api(`/api/jobs/${currentJob.id}/assets/apply-ai-labels`, {method:"POST"});
-    await loadFactoryImages();
-    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
-    toast(warnings.length ? `已补 ${Number(data.count || 0)} 张，${warnings.length} 张失败` : `已补 ${Number(data.count || 0)} 张 AI 标识`);
   }catch(error){toast(error.message,true);}
 });
 function renderImageSetPlan(plan, items, errors){
@@ -2076,7 +2570,7 @@ function initConfirmModal(){
   const modal=$("#confirm-modal");
   if(!modal)return;
   document.addEventListener("keydown",event=>{
-    if(event.key==="Escape"&&!modal.classList.contains("hidden")){event.preventDefault();modal.classList.add("hidden");$("#open-confirm").focus();}
+    if(event.key==="Escape"&&!modal.classList.contains("hidden")){event.preventDefault();hideModal("confirm-modal");}
   });
   const openBtn=$("#open-confirm");
   if(openBtn)openBtn.addEventListener("click",()=>{setTimeout(()=>{const box=$("#confirm-check");if(box)box.focus();},0);});
@@ -2119,7 +2613,6 @@ loadHealth().then(()=>{initPalette();initPublishNav();initCookiePanel();initTopi
 loadProfile();
 
 // ---- Cookie管理 ----
-let cookieLoginPoller=null;
 function toggleCookieCard(cardId){
   const card=$("#"+cardId);
   const isHidden=card.classList.contains("hidden");
@@ -2133,7 +2626,7 @@ $("#btn-cookie-login").addEventListener("click",()=>toggleCookieCard("card-cooki
 $$(".cookie-task-close").forEach(btn=>btn.addEventListener("click",()=>toggleCookieCard(btn.dataset.close)));
 async function loadCookieStatus(){
   try{
-    const data=await api("/api/xhs/cookie");
+    const data=await viewApi("/api/xhs/cookie");
     const statusEl=$("#xhs-cookie-status");
     if(data.configured){
       const ready=data.has_web_session;
@@ -2154,7 +2647,10 @@ async function loadCookieStatus(){
       detailEl.style.display="none";
     }
     if(data.login_browser_running)startCookieLoginPolling();
-  }catch(e){$("#xhs-cookie-status").textContent="检查失败";}
+  }catch(e){
+    if(isViewCancelled(e))return;
+    $("#xhs-cookie-status").textContent="检查失败";
+  }
 }
 $("#xhs-cookie-save").addEventListener("click",async()=>{
   const cookies=$("#xhs-cookie-input").value.trim();
@@ -2188,22 +2684,21 @@ function renderCookieLoginStatus(data){
   if(data.status==="completed"){loadCookieStatus();loadHealth();}
 }
 function startCookieLoginPolling(){
-  clearInterval(cookieLoginPoller);
-  cookieLoginPoller=setInterval(async()=>{
+  stopPolling("cookieLogin");
+  startPolling("cookieLogin",async()=>{
     try{
       const data=await api("/api/xhs/cookie/login/status");
       renderCookieLoginStatus(data);
       if(data.terminal){
-        clearInterval(cookieLoginPoller);
+        stopPolling("cookieLogin");
         if(data.status==="completed")toast("小红书Cookie已通过浏览器登录自动保存");
         else toast(data.message,true);
       }
-    }catch(e){clearInterval(cookieLoginPoller);toast(e.message,true);$("#xhs-cookie-login").disabled=false;}
+    }catch(e){stopPolling("cookieLogin");toast(e.message,true);$("#xhs-cookie-login").disabled=false;}
   },2000);
 }
 // ---- 采集/发布账号池 ----
 let loginAccountCache=null;
-let collectionLoginPoller=null;
 function loginAccountOption(item){
   const roles=Array.isArray(item.roles)?item.roles:[];
   const suffix=roles.includes("collection")&&roles.includes("publish")?" · 双角色":roles.includes("collection")?" · 采集":" · 发布";
@@ -2212,7 +2707,17 @@ function loginAccountOption(item){
   return `<option value="${escapeAttr(item.key||"")}">${escapeHtml(item.display_name||"未命名账号")}${suffix}${dateMark}</option>`;
 }
 async function loadLoginAccounts(){
-  const data=await api("/api/login-accounts");
+  let data;
+  try{
+    data=await viewApi("/api/login-accounts");
+  }catch(error){
+    // 账号列表拉不到时不要抛到调用点：写清提示并返回 null，页面其余部分照常可用。
+    if(isViewCancelled(error))return null;
+    const hint=$("#login-account-hint");
+    if(hint)hint.textContent=`登录账号读取失败（${error.path||"/api/login-accounts"}）：${error.detail||error.message}`;
+    toast(`登录账号读取失败：${error.message}`,true);
+    return null;
+  }
   loginAccountCache=data;
   const items=data.items||[];
   const collection=$("#collection-account-select");
@@ -2257,21 +2762,21 @@ function collectionLoginLabel(status){
   return({starting:"正在启动登录浏览器",waiting_login:"等待你在浏览器中登录",login_detected:"已检测到登录",saving_cookie:"正在保存 Cookie",completed:"登录完成",failed:"登录失败",timeout:"等待登录超时"})[status]||status;
 }
 function startCollectionLoginPolling(){
-  clearInterval(collectionLoginPoller);
+  stopPolling("collectionLogin");
   const hint=$("#login-account-hint");
-  collectionLoginPoller=setInterval(async()=>{
+  startPolling("collectionLogin",async()=>{
     try{
       const data=await api("/api/login-accounts/collection/login/status");
       if(hint)hint.textContent=collectionLoginLabel(data.status)+(data.account_label?` · ${data.account_label}`:"");
       if(!data.terminal)return;
-      clearInterval(collectionLoginPoller);
+      stopPolling("collectionLogin");
       if(data.activated){
         toast("采集账号已保存并切换");
         await loadLoginAccounts();loadCookieStatus();loadHealth();
       }else{
         toast(data.message||"采集账号登录未完成",true);
       }
-    }catch(e){clearInterval(collectionLoginPoller);toast(e.message,true);}
+    }catch(e){stopPolling("collectionLogin");toast(e.message,true);}
   },2000);
 }
 $("#collection-account-apply")?.addEventListener("click",()=>applyCollectionAccount().catch(e=>toast(e.message,true)));

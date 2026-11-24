@@ -100,6 +100,13 @@
     </header>
 
     <main class="workspace-content">
+      <div class="config-hint hidden" id="config-hint" role="status">
+        <div><strong>还没配置模型 Key</strong><span id="config-hint-text">生图、读图与文案生成暂不可用；采集、选题、任务与复盘可以照常浏览。</span></div>
+        <div class="config-hint-actions">
+          <button type="button" class="primary-button" id="config-hint-open">现在配置 Key</button>
+          <button type="button" class="text-button" id="config-hint-close">先不用</button>
+        </div>
+      </div>
       <section class="workspace-module" id="view-profile">
         <div class="module-toolbar">
           <div><span>经营简报</span><h2>两步建立稳定运营上下文</h2><p>填写核心字段后可一键智能补全，也可手动补充可选字段。</p></div>
@@ -117,7 +124,7 @@
 
       <section class="workspace-module" id="view-knowledge">
         <div class="module-toolbar"><div><span>知识检索</span><h2>可追溯知识检索</h2><p>标题目录路由、FTS5、状态隔离与 RRF 融合。</p></div><button class="secondary-button go" data-view="signals">去信号采集获取更多数据</button></div>
-        <div class="command-bar"><span>⌘</span><input id="rag-query" placeholder="例如：为小红书 AI Agent 账号策划可信、可收藏的选题"><button class="primary-button" id="rag-search">检索知识</button></div>
+        <div class="command-bar"><span>⌘</span><input id="rag-query" aria-label="知识检索关键词" placeholder="例如：为小红书 AI Agent 账号策划可信、可收藏的选题"><button class="primary-button" id="rag-search">检索知识</button></div>
         <div class="trace-strip" id="rag-trace"><i></i>先识别平台与阶段，再进入相关标题分支。</div>
         <div class="result-list" id="rag-results"></div>
       </section>
@@ -232,7 +239,7 @@
             <label><span>笔记标题或用户原话</span><input id="manual-title" placeholder="保留原始表达"></label>
             <label><span>摘要 / 评论 / 观察</span><textarea id="manual-content" placeholder="区分事实、观察与推断"></textarea></label>
             <label><span>来源链接（可选）</span><input id="manual-url" placeholder="https://"></label>
-            <button class="secondary-button full" id="manual-save">保存为手动证据</button>
+            <button class="secondary-button full" id="manual-save" aria-label="保存为手动证据">保存为手动证据</button>
           </div>
         </details>
       </section>
@@ -267,7 +274,7 @@
               <div class="task-progress-track"><i id="job-draft-bar"></i></div>
               <div class="task-progress-meta"><span>豆包完成后自动替换为更完整的标题与正文；你手动改过的内容不会被覆盖。</span><span id="job-draft-elapsed">0s</span></div>
             </div>
-            <div class="editor-meta"><span id="job-id"></span><span>小红书 · 图文</span><span>本地版本化</span></div>
+            <div class="editor-meta"><span id="job-id"></span><span class="status-chip warning hidden" id="job-dirty-flag" role="status" aria-live="polite">未保存</span><span>小红书 · 图文</span><span>本地版本化</span></div>
             <div class="factory-editor-grid">
               <div class="factory-copy">
                 <label><span>已选标题</span><input id="job-title" maxlength="20"></label>
@@ -308,7 +315,6 @@
                 <div class="asset-manager-head">
                   <div><b>素材清单</b><span id="asset-summary">读取中…</span></div>
                   <div class="asset-manager-actions">
-                    <button type="button" class="text-button" id="asset-apply-labels">补 AI 标识</button>
                     <button type="button" class="text-button" id="asset-cleanup">清理未选</button>
                   </div>
                 </div>
@@ -316,7 +322,7 @@
                 <div class="asset-grid factory-image-grid" id="factory-images"></div>
               </div>
               <div class="image-analysis-bar">
-                <input id="vision-image-url" placeholder="留空 = 分析本批采集图片并给当前文案配图方向；填 URL = 只分析这张图">
+                <input id="vision-image-url" aria-label="视觉分析图片 URL（留空则分析本批采集图片）" placeholder="留空 = 分析本批采集图片并给当前文案配图方向；填 URL = 只分析这张图">
                 <button class="secondary-button" id="analyze-image">分析本批图片</button>
               </div>
               <p class="form-hint">留空会读取最新一批采集图片，结合当前标题和正文生成配图简报；不会上传你的图片。</p>
@@ -328,7 +334,7 @@
               <section class="prediction-console" aria-live="polite">
                 <header>
                   <div><span>规则初评（排序分）</span><strong id="prediction-headline">正在分析当前草稿</strong></div>
-                  <div class="prediction-confidence"><span>预测置信度</span><b id="prediction-confidence">—</b></div>
+                  <div class="prediction-confidence"><span>初评置信度</span><b id="prediction-confidence">—</b></div>
                 </header>
                 <div class="potential-grid" id="factory-potential-grid"></div>
                 <div class="prediction-explain">
@@ -344,7 +350,7 @@
                   <small id="web-model-message">首次使用会打开独立浏览器，请完成一次人工登录。</small>
                 </div>
                 <div class="web-model-controls">
-                  <select id="web-model-provider">
+                  <select id="web-model-provider" aria-label="网页 AI 模型提供方">
                     <option value="gemini">Gemini 网页版</option>
                     <option value="chatgpt">ChatGPT 网页版</option>
                   </select>
@@ -371,7 +377,7 @@
             <b class="muted" id="publish-job-count">0 篇</b>
           </div>
           <div class="publish-pick-toolbar">
-            <input id="publish-job-search" class="publish-search" placeholder="搜标题 / 标签">
+            <input id="publish-job-search" class="publish-search" aria-label="搜索可发布内容" placeholder="搜标题 / 标签">
             <span class="form-hint">最多展示最近 6 篇，避免选择过载。</span>
           </div>
           <div id="publish-job-list" class="publish-job-strip"><div class="result-card muted">正在读取可发布内容…</div></div>
@@ -468,6 +474,7 @@
               </div>
               <div class="gate-visual compact"><div><span>浏览器会话</span><strong id="publish-session-state">尚未启动</strong><p id="publish-session-message">点第二步的按钮后，这里会显示上传和填表进度。</p></div></div>
               <img id="publish-session-shot" class="publish-shot hidden" alt="发布页面预览截图">
+              <div class="publish-outcome hidden" id="publish-outcome" aria-live="polite"></div>
               <div class="gate-actions"><button class="secondary-button" id="cancel-publish" disabled>取消会话</button><button class="danger-button" id="open-confirm" disabled>确认并发布</button></div>
               <p class="form-hint" id="publish-final-hint">演练模式不会出现“确认并发布”。</p>
             </aside>
@@ -608,7 +615,7 @@
           <button class="primary-button" id="generate-topics">按当前账号生成选题卡</button>
         </div>
 <div class="topic-planner-controls">
-          <div class="command-bar slim"><span>◇</span><input id="topic-focus" placeholder="可选：指定本轮主题；留空则使用经营简报"></div>
+          <div class="command-bar slim"><span>◇</span><input id="topic-focus" aria-label="本轮选题主题" placeholder="可选：指定本轮主题；留空则使用经营简报"></div>
           <label><span>本轮优先指标</span>
             <select id="topic-target">
               <option value="save_rate">优先提升收藏排序分</option>
@@ -785,7 +792,7 @@
         <div class="two-column">
           <article class="panel">
             <header><div><span>指标</span><h3>笔记数据快照</h3></div>
-              <div class="inline-controls"><select id="metrics-job"></select><button class="secondary-button" id="metrics-refresh">查看</button></div>
+              <div class="inline-controls"><select id="metrics-job" aria-label="选择要查看指标的内容任务"></select><button class="secondary-button" id="metrics-refresh">查看</button></div>
             </header>
             <div class="result-list" id="metrics-list"></div>
             <div class="metric-form" id="metrics-form">
@@ -806,13 +813,13 @@
         <div class="two-column">
           <article class="panel">
             <header><div><span>复盘</span><h3>封面/标题/钩子对比</h3></div>
-              <select id="review-window"><option value="168">近 7 天</option><option value="72">近 3 天</option><option value="24">近 24 小时</option></select>
+              <select id="review-window" aria-label="复盘时间窗口"><option value="168">近 7 天</option><option value="72">近 3 天</option><option value="24">近 24 小时</option></select>
             </header>
             <div class="result-list" id="review-list"></div>
           </article>
           <article class="panel">
             <header><div><span>成本</span><h3>调用用量</h3></div>
-              <select id="usage-days"><option value="1">今天</option><option value="7">近 7 天</option><option value="30" selected>近 30 天</option></select>
+              <select id="usage-days" aria-label="用量统计天数"><option value="1">今天</option><option value="7">近 7 天</option><option value="30" selected>近 30 天</option></select>
             </header>
             <div class="metric-grid" id="usage-summary"></div>
             <div class="result-list" id="usage-detail"></div>
@@ -852,8 +859,8 @@
         <li><b>生图</b><span>360 生图工坊 · 把定稿文案变成 3—9 张角色化分镜</span></li>
         <li><b>LLM</b><span>DeepSeek V4.1 Flash · 生成标题、正文与标签</span></li>
       </ul>
-      <p class="form-hint">配置完成并保存后，才能进入工作台。未配置时弹窗不会关闭，也不会跳过。</p>
-      <div><button class="primary-button" id="onboarding-configure">现在配置 Key</button></div>
+      <p class="form-hint">现在配置或稍后配置都可以。未配置时生图、VLM 读图与文案生成暂不可用；采集、选题、任务与复盘可正常浏览，随时可以在页面顶部横幅里补配 Key。</p>
+      <div class="onboarding-actions"><button class="primary-button" id="onboarding-configure">现在配置 Key</button><button class="text-button" id="onboarding-later" type="button">稍后配置，先看看</button></div>
     </div>
   </div>
 
@@ -903,18 +910,25 @@
   </div>
 
   <div class="modal-backdrop hidden" id="confirm-modal">
-    <div class="confirm-modal">
-      <span>最终人工确认</span><h2>确认发布这篇小红书笔记？</h2>
+    <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+      <span>最终人工确认</span><h2 id="confirm-modal-title">确认发布这篇小红书笔记？</h2>
       <p>确认后，Playwright 会在已经自动填写的官方创作后台中点击最终“发布”按钮。该动作会真实影响你的账号。</p>
       <label class="confirm-check"><input type="checkbox" id="confirm-check"><span>我已在浏览器中核对标题、正文、图片与账号，并确认立即发布。</span></label>
       <div><button class="secondary-button" id="close-confirm">返回检查</button><button class="danger-button" id="confirm-publish" disabled>确认真实发布</button></div>
     </div>
   </div>
-  <div class="toast" id="toast"></div>
-  <script src="/static/ui.js?v=20261106-v5"></script>
-  <script src="/static/app.js?v=20261106-v5"></script>
-  <script src="/static/app-ops.js?v=20261106-v5"></script>
-  <script src="/static/app-calendar.js?v=20261117-v1"></script>
+  <div class="modal-backdrop hidden" id="discard-modal">
+    <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="discard-modal-title">
+      <span>未保存的修改</span><h2 id="discard-modal-title">放弃这篇的修改并切换任务？</h2>
+      <p>当前任务里还有没保存的标题、钩子或正文。切换任务或离开页面后，这些修改会丢失；建议先点「保存新版本」。</p>
+      <div><button class="secondary-button" id="discard-cancel">留下继续编辑</button><button class="danger-button" id="discard-confirm">放弃并切换</button></div>
+    </div>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <script src="/static/ui.js?v=20261106-v5" defer></script>
+  <script src="/static/app.js?v=20261106-v5" defer></script>
+  <script src="/static/app-ops.js?v=20261106-v5" defer></script>
+  <script src="/static/app-calendar.js?v=20261117-v1" defer></script>
 </body>
 </html>
 
