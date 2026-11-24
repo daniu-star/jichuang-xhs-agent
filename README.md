@@ -105,6 +105,25 @@
 （检查解释器版本与知识库路径）。检查不通过时服务不会启动，并打印具体原因；
 系统不会自动重建或覆盖知识库。
 
+### 启动前先跑 preflight 门禁（exit 0 再启动）
+
+`scripts/preflight.py` 的退出码有两种语义，按是否需要「能不能启动」的结论来选：
+
+```powershell
+# 默认：只保留历史语义（解释器版本过低 2、缺采集依赖 4、知识库缺失 3，其余 0），
+# 新增检查项只提示，不改变启动脚本 scripts/start.ps1 的退出码。
+.\.venv\Scripts\python.exe scripts\preflight.py
+
+# 启动门禁：任一项阻塞就 exit 2，全部通过 exit 0；警告不影响退出码但会打印。
+.\.venv\Scripts\python.exe scripts\preflight.py --block-on-fail
+echo exit=$?
+```
+
+阻塞项包括：采集登录态缺失、数据目录不可写、SQLite 不可读、表结构版本与代码不一致
+（低了要先迁移，高了说明代码落后于库）、监听端口已被占用（可能已有实例在跑）、
+Playwright 未安装、Chromium 内核不可用。建议每次启动前先跑 `--block-on-fail`
+（用 `--port` 指定待检查端口），`exit=0` 再启动服务。
+
 ### 启动失败时先跑诊断
 
 ```powershell
@@ -380,13 +399,13 @@ python scripts\encrypt_stored_cookies.py --apply     # 停服后执行
 **1. 浏览器配置被占用（`profile_in_use`）**
 
 - 判据：`classification=profile_in_use`；底层是 Chromium `exitCode=21`（`CHROME_RESULT_CODE_PROFILE_IN_USE`），通常是同账号上一场发布会话仍持有 `browser-profile`。
-- 产品行为：轮询 profile 锁释放（最多等 15s，每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。
+- 产品行为：在**累计最多 15s** 的等待窗口内轮询 profile 锁释放（每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。（常量：`LAUNCH_PROFILE_IN_USE_ATTEMPTS=3`、`LAUNCH_PROFILE_WAIT_SECONDS=15.0`、`LAUNCH_PROFILE_WAIT_POLL_SECONDS=0.5`。）
 - 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
-- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复并有 780 passed 自测；但不代表启动失败不会再发生。
+- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复并有 **911 passed / 0 failed 串行全量**自测（R12 证据跑 `pytest -q` 686.79s）；但不代表启动失败不会再发生。并行 `-n 4` 仍有未知 flaky（R12 已如实登记，见 `loop/rounds/R12/qa.md`）。
 
 **2. 其它启动失败**
 
-- 判据：失败明细里没有 `classification=profile_in_use`（即 `other`）；默认最多 2 次尝试、间隔 1.5s。
+- 判据：失败明细里没有 `classification=profile_in_use`（即 `other`）；默认最多 2 次尝试、间隔 1.5s（`LAUNCH_ATTEMPTS=2`、`LAUNCH_BACKOFF_SECONDS=1.5`，普通失败不进入 profile 等待窗口）。
 - 处置：先看 `data/logs/launch_errors/<session_id>-launch_error.txt`（含尝试记录、分类与脱敏后的原始异常），再看 `data/logs/publish-<session_id>.out.log` / `.err.log`。若日志里仍是 `ANOMALY: meaningless REX prefix used`，多为本机安全软件 / 杀软用户态 hook 注入，可把 Chromium / `chrome.exe` 加入白名单后重试。
 - 诚实边界：仍可能失败；重试次数有上限，不会无限重试；产品无法在代码层保证浏览器 100% 拉起。
 
