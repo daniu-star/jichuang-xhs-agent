@@ -400,3 +400,10 @@ class LoginAccountInput(BaseModel):
 
 class LoginAccountCreateInput(BaseModel):
     label: str = Field(min_length=1, max_length=80)
+
+
+class RecoverySkipInput(BaseModel):
+    """标记跳过复盘任务：reason 只允许 no_data / duplicate / manual_skip。"""
+
+    reason: str = ""
+    note: str = ""

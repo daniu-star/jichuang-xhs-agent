@@ -18,7 +18,9 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import os
 import re
+import time
 import uuid
 from dataclasses import dataclass, replace
 from typing import Any, Iterator
@@ -26,6 +28,9 @@ from typing import Any, Iterator
 CORRELATION_HEADER = "X-Correlation-ID"
 
 _ID_PATTERN = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+# 慢请求阈值（毫秒）：超过即记一条 warning，带 correlation ID 与耗时。
+SLOW_REQUEST_MS = int(os.getenv("JICHUANG_SLOW_REQUEST_MS", "1500"))
 
 _logger = logging.getLogger("app.run_context")
 
@@ -167,6 +172,7 @@ class CorrelationMiddleware:
 
         async def send_with_header(message: dict) -> None:
             if message.get("type") == "http.response.start":
+                status["code"] = int(message.get("status") or 0)
                 raw_headers = list(message.get("headers") or [])
                 raw_headers.append(
                     (CORRELATION_HEADER.lower().encode("latin-1"), correlation_id.encode("latin-1"))
@@ -174,9 +180,28 @@ class CorrelationMiddleware:
                 message = {**message, "headers": raw_headers}
             await send(message)
 
+        started = time.perf_counter()
+        method = str(scope.get("method") or "")
+        path = str(scope.get("path") or "")
+        status: dict[str, int] = {"code": 0}
         try:
             await self.app(scope, receive, send_with_header)
         finally:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            code = status["code"]
+            # 只记录"值得看"的请求：慢请求与 5xx。全量访问日志交给 uvicorn，
+            # 这里补的是 uvicorn 没有的耗时与 correlation ID。
+            if elapsed_ms >= SLOW_REQUEST_MS:
+                _logger.warning(
+                    "慢请求 %s %s %d %dms（阈值 %dms）",
+                    method,
+                    path,
+                    code,
+                    elapsed_ms,
+                    SLOW_REQUEST_MS,
+                )
+            elif code >= 500:
+                _logger.warning("服务端错误 %s %s %d %dms", method, path, code, elapsed_ms)
             _CURRENT.reset(token)
 
 
