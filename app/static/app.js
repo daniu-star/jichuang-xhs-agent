@@ -1503,7 +1503,7 @@ async function startPublishSession({fromPhone=false}={}){
     return toast("当前是演练模式，不会发布；要发布请先回第二步切到正式发布",true);
   }
   if(mode==="live"&&publishWorkbench?.safety?.auto_publish===false){
-    return toast("安全模式已关闭自动发布，请下载人工发布包，在手机或网页端由本人完成发布",true);
+    return toast("已在安全模式：自动发布已关闭，请点结果卡里的「下载发布包」，按包内「发布说明.txt」由本人完成发布",true);
   }
   if(mode==="live"&&!publishWorkbench?.channel?.ready){
     return toast("发布通道还没就绪，先处理第二步提示的阻塞",true);
@@ -1541,7 +1541,8 @@ async function startPublishSession({fromPhone=false}={}){
   }finally{publishStarting=false;}
 }
 $("#prepare-publish")?.addEventListener("click",()=>startPublishSession({fromPhone:false}));
-// 发布结果卡的三个动作：重试/重新开始、查看诊断、去回填。
+// 发布结果卡的动作：重试/重新开始、查看诊断、去回填；安全模式与演练模式
+// 额外出现「下载发布包」（主按钮）与「打开发布说明」。
 $("#publish-outcome")?.addEventListener("click",async event=>{
   const button=event.target.closest("[data-publish-outcome]");
   if(!button)return;
@@ -1561,6 +1562,19 @@ $("#publish-outcome")?.addEventListener("click",async event=>{
     toast("发布失败诊断在日志目录 data/logs/launch_errors/ 下，把最新一份文件发给维护者即可定位。");
     return;
   }
+  if(action==="package"){
+    downloadPublishPackage();
+    return;
+  }
+  if(action==="guide"){
+    // 不另造文档：说明内容就在发布包的「发布说明.txt」里，这里把入口递到眼前。
+    const advanced=document.querySelector("details.publish-advanced");
+    if(advanced)advanced.open=true;
+    const button=$("#download-publish-package");
+    if(button)button.scrollIntoView({block:"center"});
+    toast("发布包里的「发布说明.txt」列了发布前核对 5 条：账号是目标账号 / 图片顺序与封面 01 / 标题不超过 20 字 / 正文标签话题 / 不含夸大承诺与绝对化用语。");
+    return;
+  }
   if(action==="recovery"){
     const advanced=document.querySelector("details.publish-advanced");
     if(advanced)advanced.open=true;
@@ -1569,11 +1583,7 @@ $("#publish-outcome")?.addEventListener("click",async event=>{
     if(list)list.scrollIntoView({block:"center"});
   }
 });
-$("#download-publish-package")?.addEventListener("click",()=>{
-  if(!currentJob)return toast("请先选择一篇内容",true);
-  if(!Number(currentJob.image_count||0))return toast("这篇内容还没有图片，无法生成发布包",true);
-  window.location.href=`/api/jobs/${encodeURIComponent(currentJob.id)}/publish-package`;
-});
+$("#download-publish-package")?.addEventListener("click",()=>downloadPublishPackage());
 function statusLabel(status){return({starting:"正在启动",opening_creator:"正在打开发布页",filling:"正在填写",waiting_login:"等待登录新账号",ready_for_confirmation:"等待人工确认",publishing:"正在发布",published:"发布成功",needs_login:"需要重新登录",failed:"发布准备失败",result_unknown:"发布结果待核对",cancelled:"会话已取消"})[status]||status;}
 function publishSessionPayload(data){return data?.session||data;}
 // 发布失败阶段 → 用户看得懂的中文名。后端写在 publish_sessions.error_stage
@@ -1604,6 +1614,57 @@ function publishStageRetryable(session){
   if(!session||session.status!=="failed")return false;
   return PUBLISH_STAGE_RETRYABLE.has(String(session.error_stage||""));
 }
+// 与 app/publish_runtime/launch.py 的 LAUNCH_* 常量同源：后台改了次数/时长，
+// 这里必须同步；界面上「重试几次、等多久」一律从这一处取，不再硬编码。
+// 注意 15 秒是「累计等待窗口」（实现里 waited 累加、remaining=profile_wait-waited），
+// 不是每次尝试各等 15 秒，文案必须说「累计」。
+const PUBLISH_LAUNCH_RETRY={
+  // LAUNCH_ATTEMPTS=2、LAUNCH_BACKOFF_SECONDS=1.5
+  other:{attempts:2,backoffSeconds:1.5},
+  // LAUNCH_PROFILE_IN_USE_ATTEMPTS=3、LAUNCH_PROFILE_WAIT_SECONDS=15.0
+  profile_in_use:{attempts:3,waitSeconds:15},
+};
+// 后端把 launch 失败归类写在动作日志 detail 里（app/publish_runtime/entry.py 的
+// launch_browser_failed.detail.classification），会话行上没有这个字段；轮询会话
+// 详情时缓存下来，渲染失败卡时直接用，不去靠猜。
+let publishLaunchClass={sessionId:"",classification:""};
+// 安全模式指路 toast 每个会话只提示一次，避免轮询把它刷成噪音。
+let publishManualToast="";
+function rememberPublishLaunchClassification(detail,sessionId){
+  const sid=String(sessionId||"");
+  if(!sid)return;
+  const actions=Array.isArray(detail?.actions)?detail.actions:[];
+  const failure=actions.filter(item=>item&&item.action==="launch_browser_failed").pop();
+  const classification=String(failure?.detail?.classification||"");
+  if(classification)publishLaunchClass={sessionId:sid,classification};
+}
+function publishLaunchClassification(session){
+  const sid=String(session?.id||"");
+  if(sid&&publishLaunchClass.sessionId===sid&&publishLaunchClass.classification)return publishLaunchClass.classification;
+  // 兜底：两类 launch 失败的 failure_code 相同，只有 message 不同，按文案特征归类。
+  const message=String(session?.message||"");
+  return message.includes("占用浏览器配置")?"profile_in_use":"other";
+}
+function publishLaunchRetryHint(session){
+  const classification=publishLaunchClassification(session);
+  const retry=PUBLISH_LAUNCH_RETRY[classification]||PUBLISH_LAUNCH_RETRY.other;
+  if(classification==="profile_in_use"){
+    return `该账号有正在进行的发布会话占用浏览器配置：系统会累计最多等 ${retry.waitSeconds} 秒、最多重试 ${retry.attempts} 次。`;
+  }
+  return `浏览器被本机安全软件拦截时也可能出现这个阶段；系统已自动重试 ${retry.attempts} 次，每次间隔 ${retry.backoffSeconds} 秒。`;
+}
+// 安全模式/演练模式下自动发布不会发生，人工发布包就是唯一的下一步：
+// 「下载发布包」放成第一视觉落点，「打开发布说明」给核对清单。
+function publishManualActions(extra="",enabled=true){
+  // 没有选中图片时发布包生成不了（后端 400），按钮保留但禁用，避免"看不见入口"。
+  const disabled=enabled?"":' disabled title="这篇内容还没有选中的图片：先到素材管理里选图，再下载发布包"';
+  return `<button type="button" class="primary-button" data-publish-outcome="package"${disabled}>下载发布包</button><button type="button" class="text-button" data-publish-outcome="guide">打开发布说明</button>${extra}`;
+}
+function downloadPublishPackage(){
+  if(!currentJob)return toast("请先选择一篇内容",true);
+  if(!Number(currentJob.image_count||0))return toast("这篇内容还没有图片，无法生成发布包",true);
+  window.location.href=`/api/jobs/${encodeURIComponent(currentJob.id)}/publish-package`;
+}
 // 发布结果卡：四个终态各自说话，兜底分支不允许出现与结果矛盾的文案。
 function renderPublishOutcome(session){
   const box=$("#publish-outcome");
@@ -1614,6 +1675,12 @@ function renderPublishOutcome(session){
   const stageRaw=String(session.error_stage||"");
   const failure=String(session.failure_code||"");
   const retryable=publishStageRetryable(session);
+  // 安全模式/演练模式：自动发布不会发生，终态卡的第一落点必须是「下载发布包」。
+  const safetyMode=publishWorkbench?.safety?.auto_publish===false;
+  const dryRun=String(session.mode||"")==="dry_run";
+  const manualOnly=safetyMode||dryRun;
+  const packageReady=!!(currentJob&&Number(currentJob.image_count||0));
+  const manualActions=manualOnly?publishManualActions("",packageReady):"";
   let tone="info",title="",body="",actions="";
   if(status==="published"){
     tone="ok";
@@ -1624,18 +1691,31 @@ function renderPublishOutcome(session){
     tone="error";
     title="发布失败";
     body=`失败阶段：${escapeHtml(publishStageLabel(stageRaw))}${failure?` · 代码 ${escapeHtml(failure)}`:""}。${retryable?"这次失败发生在提交之前，可以重试。":"这次失败可能发生在提交之后，先核对平台再决定是否重试。"}`;
-    if(stageRaw==="launch_browser")body+=" 浏览器被本机安全软件拦截时也可能出现这个阶段，系统已自动重试 2 次。";
-    actions=`${retryable?'<button type="button" class="primary-button" data-publish-outcome="retry">重试发布</button>':""}<button type="button" class="text-button" data-publish-outcome="diagnose">查看诊断</button>`;
+    if(stageRaw==="launch_browser")body+=` ${publishLaunchRetryHint(session)}`;
+    if(manualOnly){
+      // 安全模式下「重试发布」不会再发出去，降为次级文字按钮，别抢主视觉。
+      actions=publishManualActions(retryable?'<button type="button" class="text-button" data-publish-outcome="retry">重试发布</button>':"",packageReady)+'<button type="button" class="text-button" data-publish-outcome="diagnose">查看诊断</button>';
+    }else{
+      actions=`${retryable?'<button type="button" class="primary-button" data-publish-outcome="retry">重试发布</button>':""}<button type="button" class="text-button" data-publish-outcome="diagnose">查看诊断</button>`;
+    }
   }else if(status==="cancelled"){
     tone="info";
     title="会话已取消";
     body="这次没有发布任何内容，也没有产生笔记。可以直接重新开始。";
-    actions='<button type="button" class="primary-button" data-publish-outcome="restart">重新开始</button>';
+    actions=manualActions
+      ?`${manualActions}<button type="button" class="text-button" data-publish-outcome="restart">重新开始</button>`
+      :'<button type="button" class="primary-button" data-publish-outcome="restart">重新开始</button>';
   }else{
     tone="warn";
     title="发布结果未知";
     body="提交后没能确认平台的返回结果。请到小红书后台人工核对；系统不会自动重试，避免重复发布。";
     actions='<button type="button" class="primary-button" data-publish-outcome="recovery">记录核对结果</button>';
+  }
+  if(manualOnly&&status!=="published"&&String(session.id||"")!==publishManualToast){
+    publishManualToast=String(session.id||"");
+    toast(safetyMode
+      ?"已在安全模式：请点结果卡里的「下载发布包」，按包内「发布说明.txt」人工发布"
+      :"本次是演练、没有真实发布：请点结果卡里的「下载发布包」，按包内「发布说明.txt」人工发布");
   }
   box.className=`publish-outcome ${tone}`;
   box.innerHTML=`<div class="publish-outcome-body"><b>${escapeHtml(title)}</b><p>${body}</p></div><div class="publish-outcome-actions">${actions}</div>`;
@@ -1820,6 +1900,9 @@ function startPublishPolling(){
     try{
       const detail=await api(`/api/publish/sessions/${currentPublishSession.id}`);
       currentPublishSession=publishSessionPayload(detail);
+      // 动作日志里有 launch 失败归类（detail.classification），会话行上没有；
+      // 趁刚拿到 detail 缓存下来，失败卡才能按 classification 分支渲染。
+      rememberPublishLaunchClassification(detail,currentPublishSession.id);
       renderSession(currentPublishSession);
       if(currentPublishSession.terminal){
         stopPolling("publish");
