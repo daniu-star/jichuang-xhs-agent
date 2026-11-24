@@ -510,6 +510,19 @@ button { font-family: inherit; }
   outline-offset: 2px;
 }
 
+/* R13：主操作按钮与折叠标题在深色底上光靠 outline 不够醒目，键盘用户要一眼看到焦点落在哪。 */
+.primary-button:focus-visible,
+.secondary-button:focus-visible,
+.danger-button:focus-visible,
+.text-button:focus-visible,
+.ghost-button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--stamp);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(192, 69, 44, 0.28);
+}
+.publish-advanced > summary { border-radius: var(--r-sm); }
+
 /* --- 表单 --------------------------------------------------------------- */
 
 input, select, textarea {

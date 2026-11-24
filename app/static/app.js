@@ -287,9 +287,24 @@ $("#rag-search").addEventListener("click",async()=>{
   $("#rag-results").innerHTML='<article class="result-card muted">正在检索知识底盘…</article>';
   try{
     const d=await api("/api/rag/search",{method:"POST",body:JSON.stringify({query})});
-    $("#rag-trace").innerHTML=`<i></i>阶段 ${d.stage} · 标题分支 ${d.trace.title_nodes} · 返回 ${d.results.length} 条`;
+    // 三个值都来自检索接口：下面只用 textContent 写入纯文本节点，内容不会被当成 HTML 解析，
+    // 所以阶段名保留原始字符串——若再 escapeHtml，用户会看到 &lt;img…&gt; 这种双重转义的字符。
+    // 两个计数先转 Number 再判断有限性，脏数据退化成占位符。
+    const traceStage=String(d.stage??"未记录");
+    const traceNodes=Number(d.trace?.title_nodes);
+    const traceHits=Array.isArray(d.results)?d.results.length:0;
+    // 不再用 innerHTML 拼接口数据：只重建一个 <i> 圆点 + 纯文本节点，
+    // 阶段名和计数无论返回什么内容都不会被当成 HTML 解析。
+    const traceLine=`阶段 ${traceStage} · 标题分支 ${Number.isFinite(traceNodes)?traceNodes:"—"} · 返回 ${traceHits} 条`;
+    const trace=$("#rag-trace");
+    if(trace){
+      const dot=document.createElement("i");
+      const text=document.createElement("span");
+      text.textContent=traceLine;
+      trace.replaceChildren(dot,text);
+    }
     if(d.results.length>0){
-      $("#rag-results").innerHTML=d.results.map(x=>`<article class="result-card"><div class="meta"><span class="tag">${x.status}</span><span>${x.title_path.map(escapeHtml).join(" / ")}</span></div><h3>${escapeHtml(x.title)}</h3><p>${escapeHtml(x.content.slice(0,420))}${x.content.length>420?"…":""}</p><div class="meta"><span>${escapeHtml(x.source.file)}</span><span>第 ${x.source.lines[0]}–${x.source.lines[1]} 行</span><span>RRF ${x.score}</span></div><button class="secondary-button rag-import-signal" data-chunk-id="${escapeAttr(x.chunk_id)}">加入信号</button></article>`).join("")
+      $("#rag-results").innerHTML=d.results.map(x=>`<article class="result-card"><div class="meta"><span class="tag">${escapeHtml(String(x.status??""))}</span><span>${x.title_path.map(escapeHtml).join(" / ")}</span></div><h3>${escapeHtml(x.title)}</h3><p>${escapeHtml(x.content.slice(0,420))}${x.content.length>420?"…":""}</p><div class="meta"><span>${escapeHtml(x.source.file)}</span><span>第 ${Number(x.source?.lines?.[0])||1}–${Number(x.source?.lines?.[1])||1} 行</span><span>RRF ${Number(x.score)||0}</span></div><button class="secondary-button rag-import-signal" data-chunk-id="${escapeAttr(x.chunk_id)}">加入信号</button></article>`).join("")
       +`<div class="rag-next-step"><span>检索完成，下一步：</span><button class="primary-button go" data-view="trends">基于此生成选题卡 <b>→</b></button><button class="secondary-button rag-import-all" id="rag-import-all">将全部结果加入信号</button></div>`;
       $$(".rag-import-signal").forEach(b=>b.addEventListener("click",async()=>{b.disabled=true;b.textContent="已加入";try{await api("/api/rag/import-signals",{method:"POST",body:JSON.stringify({chunk_ids:[b.dataset.chunkId]})});toast("已加入信号库");}catch(e){b.textContent="加入失败";toast(e.message,true);}}));
       $("#rag-import-all").addEventListener("click",async()=>{const ids=d.results.map(x=>x.chunk_id);$("#rag-import-all").disabled=true;$("#rag-import-all").textContent="正在导入…";try{const r=await api("/api/rag/import-signals",{method:"POST",body:JSON.stringify({chunk_ids:ids})});toast(`已导入 ${r.saved} 条信号`);$("#rag-import-all").textContent=`已导入 ${r.saved} 条`;}catch(e){toast(e.message,true);$("#rag-import-all").textContent="导入失败";}});
@@ -1297,17 +1312,21 @@ async function requestPolish(scope){
   }catch(error){toast(error.message,true);}
   finally{clearInterval(timer);if(button){button.disabled=false;button.textContent=old;}}
 }
+// 保存失败的原因留在这里：调用方（如「同意修改」）需要把"只改了编辑框、没存到服务器"说清楚，
+// 否则用户以为自己的修改已经生效，刷新后才发现丢失。
+let lastPublishCopyError="";
 async function savePublishCopy(silent=false,reload=true){
-  if(!currentJob)return false;
+  lastPublishCopyError="";
+  if(!currentJob){lastPublishCopyError="还没有选中内容任务";return false;}
   const draft=publishDraftValues();
-  if(currentPublishForm()==="image_text"&&(!draft.title||!draft.body)){toast("图文笔记的标题和正文不能为空",true);return false;}
+  if(currentPublishForm()==="image_text"&&(!draft.title||!draft.body)){lastPublishCopyError="图文笔记的标题和正文不能为空";toast("图文笔记的标题和正文不能为空",true);return false;}
   try{
     const updated=await api(`/api/jobs/${currentJob.id}`,{method:"PATCH",body:JSON.stringify({selected_title:draft.title,body:draft.body,tags:draft.tags})});
     currentJob={...currentJob,...updated,selected_title:updated.selected_title??draft.title,body:updated.body??draft.body,tags:updated.tags??draft.tags};
     if(!silent)toast("文案已保存，发布检查会同步更新");
     if(reload)await loadPublishCenter();
     return true;
-  }catch(error){toast(error.message,true);return false;}
+  }catch(error){lastPublishCopyError=error.message||"保存接口失败";toast(error.message,true);return false;}
 }
 const PUBLISH_CLAIM_RULES=[
   {token:"100%",replacement:"多数情况下",reason:"绝对化百分比容易被判定为承诺"},
@@ -1396,12 +1415,27 @@ async function applyPublishIssues(index=null){
   });
   renderPublishPreview();
   renderPublishIssues();
-  const saved=await savePublishCopy(true,false);
-  if(!saved)return;
-  if(!currentPublishSession||currentPublishSession.terminal){
-    await loadPublishCenter();
+  try{
+    const saved=await savePublishCopy(true,false);
+    if(!saved){
+      // savePublishCopy 用返回值表示失败（校验未过/接口报错都已 toast），这里必须把
+      // "改的只是本地编辑框"写到页面上，否则用户以为已经保存。
+      const reason=lastPublishCopyError||"保存没有返回结果";
+      const box=$("#publish-issues");
+      if(box)box.insertAdjacentHTML("afterbegin",`<p class="form-hint" role="alert">修改已经写进编辑框，但没有保存到服务器（${escapeHtml(reason)}），刷新页面会丢失。请按提示处理后回到第一步重新保存。</p>`);
+      toast(`按建议修改后没有保存成功：${reason}`,true);
+      return;
+    }
+    if(!currentPublishSession||currentPublishSession.terminal){
+      await loadPublishCenter();
+    }
+    toast(selected.length>1?`已按建议修改 ${selected.length} 处，发布检查已更新`:"已按建议修改，发布检查已更新");
+  }catch(error){
+    // 输入框已经被改过了：必须说清"没存到服务器"，否则用户以为改完了，刷新后改动消失。
+    const box=$("#publish-issues");
+    if(box)box.insertAdjacentHTML("afterbegin",`<p class="form-hint" role="alert">已按建议修改，但保存失败：${escapeHtml(error.message)}。内容还在页面上，请回到第一步再次保存。</p>`);
+    toast(`按建议修改后保存失败：${error.message}`,true);
   }
-  toast(selected.length>1?`已按建议修改 ${selected.length} 处，发布检查已更新`:"已按建议修改，发布检查已更新");
 }
 async function adoptPolishSuggestion(scope){
   const state=publishPolishSuggestion;
@@ -1568,6 +1602,7 @@ $("#publish-outcome")?.addEventListener("click",async event=>{
   }
   if(action==="guide"){
     // 不另造文档：说明内容就在发布包的「发布说明.txt」里，这里把入口递到眼前。
+    // 展开态由 <details> 自己的 disclosure 语义表达，按钮上不再挂 aria-expanded，避免两处状态互相矛盾。
     const advanced=document.querySelector("details.publish-advanced");
     if(advanced)advanced.open=true;
     const button=$("#download-publish-package");
@@ -1658,7 +1693,13 @@ function publishLaunchRetryHint(session){
 function publishManualActions(extra="",enabled=true){
   // 没有选中图片时发布包生成不了（后端 400），按钮保留但禁用，避免"看不见入口"。
   const disabled=enabled?"":' disabled title="这篇内容还没有选中的图片：先到素材管理里选图，再下载发布包"';
-  return `<button type="button" class="primary-button" data-publish-outcome="package"${disabled}>下载发布包</button><button type="button" class="text-button" data-publish-outcome="guide">打开发布说明</button>${extra}`;
+  // 禁用按钮不可聚焦、读屏也念不到 title，所以把"做什么/为什么点不了"同时写进 aria-label。
+  const packageLabel=enabled
+    ? "下载人工发布包：图片和文案打包下载，按包内发布说明由本人发布"
+    : "下载人工发布包（当前不可用）：这篇内容还没有选中的图片，请先到素材管理选图";
+  return `<button type="button" class="primary-button" data-publish-outcome="package" aria-label="${packageLabel}"${disabled}>下载发布包</button>`
+    + '<button type="button" class="text-button" data-publish-outcome="guide" aria-label="打开发布说明：展开高级区并定位到发布包下载按钮" aria-controls="publish-advanced">打开发布说明</button>'
+    + extra;
 }
 function downloadPublishPackage(){
   if(!currentJob)return toast("请先选择一篇内容",true);
@@ -1719,6 +1760,12 @@ function renderPublishOutcome(session){
   }
   box.className=`publish-outcome ${tone}`;
   box.innerHTML=`<div class="publish-outcome-body"><b>${escapeHtml(title)}</b><p>${body}</p></div><div class="publish-outcome-actions">${actions}</div>`;
+  // 结果卡里的动作按钮文案很短（重试/查看诊断），补一个"做完会发生什么"的读屏名。
+  const outcomeLabels={package:"下载人工发布包",guide:"打开发布说明",retry:"重试发布：重新走一遍发布流程",diagnose:"查看诊断：日志目录 data/logs/launch_errors/",restart:"重新开始：重新发起一次发布会话",recovery:"打开回收区回填发布结果"};
+  $$("#publish-outcome [data-publish-outcome]").forEach(btn=>{
+    const action=btn.dataset.publishOutcome;
+    if(outcomeLabels[action]&&!btn.getAttribute("aria-label"))btn.setAttribute("aria-label",outcomeLabels[action]);
+  });
 }
 function populateSavedAccounts(items, defaultKey=""){
   const select=$("#publish-saved-account");
@@ -2062,6 +2109,16 @@ function renderProviderState(){
         :"尚未配置 360 智图 Key。配置后可在这里生成；图片只落在本机任务目录。";
     const learning=visualLearningHint();
     hint.textContent=learning?`${base} ${learning}`:base;
+    // 断头路补口：按钮被禁用、提示只说「未配置 Key」，却没有任何入口点进去配置。
+    if(!image){
+      const action=document.createElement("button");
+      action.type="button";
+      action.className="text-button";
+      action.textContent=needsFix?"去重新粘贴 Key":"去配置生图 Key";
+      action.addEventListener("click",openProviderModal);
+      hint.appendChild(document.createTextNode(" "));
+      hint.appendChild(action);
+    }
   }
   const button=$("#generate-images"); if(button)button.disabled=!image;
 }
@@ -2402,6 +2459,10 @@ async function saveAssetSelection(ids, coverId){
   try{
     const data = await api(`/api/jobs/${currentJob.id}/assets/selection`, {method:"PATCH", body:JSON.stringify({asset_ids:ids, cover_asset_id:coverId ?? null})});
     applyAssetsPayload(data);
+  }catch(error){
+    // 勾选态没存进服务器时重拉真实状态，避免界面勾选与后端不一致（发布包会用错图）。
+    toast(error.message,true);
+    await loadFactoryImages();
   } finally { setAssetBusy(false); }
 }
 async function saveAssetSelectionFromDom(){
@@ -2662,7 +2723,17 @@ function initConfirmModal(){
 let ownerAccountsState = {items:[], current:""};
 async function loadOwnerAccounts(){
   const select = $("#owner-account-select"); if(!select) return;
-  const data = await api("/api/owner-accounts");
+  let data;
+  try{
+    data = await api("/api/owner-accounts");
+  }catch(error){
+    // 账号列表读不到时不能留空下拉框：写出失败原因并还原当前账号，避免"一个账号都没有"的错觉。
+    const previous = ownerAccountsState.current || "";
+    select.innerHTML = `<option value="${escapeAttr(previous)}">账号列表加载失败：${escapeHtml(error.message)}</option>`;
+    select.value = previous;
+    toast(`账号列表读取失败：${error.message}`, true);
+    return;
+  }
   ownerAccountsState = {items:data.items || [], current:data.current_account_id || ""};
   select.innerHTML = ownerAccountsState.items.map(item=>`<option value="${escapeAttr(item.id)}">${escapeHtml(item.display_name || item.id)}</option>`).join("");
   select.value = ownerAccountsState.current;
@@ -2670,20 +2741,37 @@ async function loadOwnerAccounts(){
 }
 async function switchOwnerAccount(accountId){
   if(!accountId) return;
-  await api(`/api/owner-accounts/${encodeURIComponent(accountId)}/activate`, {method:"POST"});
-  await loadOwnerAccounts();
-  await loadTopics();
-  await loadPlanner();
-  await loadJobs();
-  if($("#publish-jobs")) await loadPublishCenter();
-  toast(`已切换到 ${$("#owner-account-select").selectedOptions[0]?.textContent || "当前账号"}`);
+  const select=$("#owner-account-select");
+  const previous=ownerAccountsState.current || "";
+  try{
+    await api(`/api/owner-accounts/${encodeURIComponent(accountId)}/activate`, {method:"POST"});
+  }catch(error){
+    // 切换没成功就把下拉框退回原账号：否则下拉显示新账号、数据还是旧账号，同屏自相矛盾。
+    if(select) select.value = previous;
+    toast(`切换账号失败：${error.message}`, true);
+    return;
+  }
+  try{
+    await loadOwnerAccounts();
+    await loadTopics();
+    await loadPlanner();
+    await loadJobs();
+    if($("#publish-jobs")) await loadPublishCenter();
+    toast(`已切换到 ${select?.selectedOptions[0]?.textContent || "当前账号"}`);
+  }catch(error){
+    toast(`账号已切换，但部分数据刷新失败：${error.message}`, true);
+  }
 }
 async function createOwnerAccount(){
   const input = window.prompt("新账号名称（例如：主账号 / 副账号）");
   const displayName = (input || "").trim(); if(!displayName) return;
-  const created = await api("/api/owner-accounts", {method:"POST", body:JSON.stringify({display_name:displayName})});
-  await loadOwnerAccounts();
-  await switchOwnerAccount(created.id);
+  try{
+    const created = await api("/api/owner-accounts", {method:"POST", body:JSON.stringify({display_name:displayName})});
+    await loadOwnerAccounts();
+    await switchOwnerAccount(created.id);
+  }catch(error){
+    toast(`新建账号「${displayName}」失败：${error.message}`, true);
+  }
 }
 function initOwnerAccounts(){
   const select = $("#owner-account-select");
@@ -2823,23 +2911,44 @@ async function loadLoginAccounts(){
 async function applyCollectionAccount(){
   const key=$("#collection-account-select")?.value||"";
   if(!key)return toast("请先选择采集账号",true);
-  const data=await api("/api/login-accounts/collection",{method:"PUT",body:JSON.stringify({key})});
-  toast(data.message||"采集账号已切换");
-  await loadLoginAccounts();loadCookieStatus();
+  try{
+    const data=await api("/api/login-accounts/collection",{method:"PUT",body:JSON.stringify({key})});
+    toast(data.message||"采集账号已切换");
+    await loadLoginAccounts();loadCookieStatus();
+  }catch(error){
+    // 失败后按服务端真实状态重拉下拉框，别让界面继续显示一个没在用的账号。
+    await loadLoginAccounts();
+    const hint=$("#login-account-hint");
+    if(hint)hint.textContent=`采集账号切换失败：${error.message}（采集仍在用上一个账号）`;
+    toast(`采集账号切换失败：${error.message}`,true);
+  }
 }
 async function applyPublishAccount(){
   const key=$("#publish-account-select")?.value||"";
   if(!key)return toast("请先选择发布账号",true);
-  const data=await api("/api/login-accounts/publish",{method:"PUT",body:JSON.stringify({key})});
-  toast(data.message||"默认发布账号已设置");
-  await loadLoginAccounts();
+  try{
+    const data=await api("/api/login-accounts/publish",{method:"PUT",body:JSON.stringify({key})});
+    toast(data.message||"默认发布账号已设置");
+    await loadLoginAccounts();
+  }catch(error){
+    await loadLoginAccounts();
+    const hint=$("#login-account-hint");
+    if(hint)hint.textContent=`发布账号设置失败：${error.message}`;
+    toast(`发布账号设置失败：${error.message}`,true);
+  }
 }
 async function addCollectionAccount(){
   const label=window.prompt("给这个采集账号起个名字（用于区分）","采集账号");
   if(!label||!label.trim())return;
-  const data=await api("/api/login-accounts/collection/login",{method:"POST",body:JSON.stringify({label:label.trim()})});
-  toast(data.message||"登录浏览器已启动");
-  startCollectionLoginPolling();
+  try{
+    const data=await api("/api/login-accounts/collection/login",{method:"POST",body:JSON.stringify({label:label.trim()})});
+    toast(data.message||"登录浏览器已启动");
+    startCollectionLoginPolling();
+  }catch(error){
+    const hint=$("#login-account-hint");
+    if(hint)hint.textContent=`启动登录浏览器失败：${error.message}`;
+    toast(`启动登录浏览器失败：${error.message}`,true);
+  }
 }
 function collectionLoginLabel(status){
   return({starting:"正在启动登录浏览器",waiting_login:"等待你在浏览器中登录",login_detected:"已检测到登录",saving_cookie:"正在保存 Cookie",completed:"登录完成",failed:"登录失败",timeout:"等待登录超时"})[status]||status;

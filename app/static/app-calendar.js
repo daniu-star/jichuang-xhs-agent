@@ -385,9 +385,16 @@
       const pad = (value) => String(value).padStart(2, "0");
       input.value = `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}T${pad(next.getHours())}:00`;
     }
-    await loadJobs();
-    await Promise.all([loadCalendar(), loadDue(), loadReview(), loadUsage()]);
-    await loadMetrics();
+    try {
+      await loadJobs();
+      await Promise.all([loadCalendar(), loadDue(), loadReview(), loadUsage()]);
+      await loadMetrics();
+    } catch (error) {
+      // 各面板自己有错误态；这里兜住编排层异常，避免视图停在一半（日历有内容、复盘空白）。
+      const list = q("#calendar-list");
+      if (list && !list.dataset.state) fail(list, "/api/calendar/week", "内容日历", error, loadCalendarView);
+      toast(`内容日历加载失败：${error?.message || error}`, true);
+    }
   }
 
   window.loadCalendarView = loadCalendarView;
