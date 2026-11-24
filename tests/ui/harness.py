@@ -31,16 +31,27 @@ START_PORT = 8124
 PORT_TRIES = 60
 
 
-def free_port() -> int:
-    """从 8124 起找一个空闲端口；全部占用时明确报错，不静默复用别人的端口。"""
+def _reserve_port() -> tuple[socket.socket, int]:
+    """从 8124 起绑定并**保留**一个监听 socket，随服务一起关闭。
+
+    不能先探测端口、关掉 socket 再交给 uvicorn 绑定：那是 TOCTOU。R12 实测
+    `pytest tests/ui -n 4 --dist loadscope` 下两个 worker 同时选中 8124，后到的
+    uvicorn 线程抛 `OSError 10048`；更糟的是先到者的服务仍在该端口应答，
+    后到者的 `wait_ready()` 因此「成功」，用例实际打到了**另一个 worker 的
+    数据库**（跨 worker 污染、偶发断言失败）。这里把绑定提前到分配时刻，
+    端口从被选中到服务退出始终由本 worker独占，并发时只会顺延到下一个端口。
+
+    不使用 SO_REUSEADDR：Windows 下它允许两个 socket 绑定同一地址，会把
+    「端口被占」变成更隐蔽的双监听。
+    """
     for port in range(START_PORT, START_PORT + PORT_TRIES):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                sock.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-            return port
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            sock.close()
+            continue
+        return sock, port
     raise RuntimeError(f"{START_PORT}—{START_PORT + PORT_TRIES - 1} 端口都被占用，无法启动测试服务")
 
 
@@ -62,6 +73,7 @@ class ServerHandle:
     port: int
     server: Any
     thread: threading.Thread
+    listener: socket.socket
 
     def stop(self) -> list[str]:
         problems: list[str] = []
@@ -75,6 +87,12 @@ class ServerHandle:
             self.thread.join(timeout=20)
         if self.thread.is_alive():
             problems.append("uvicorn 服务线程未能在 40s 内退出")
+        # 直到线程退出后再关监听 socket：提前关闭会让端口在服务还没停稳时
+        # 就变成可复用，等于把刚修好的窗口又打开一次。
+        try:
+            self.listener.close()
+        except OSError as exc:  # noqa: BLE001 - 关闭失败只影响端口释放时机
+            problems.append(f"关闭监听 socket 失败：{exc}")
         return problems
 
 
@@ -94,13 +112,26 @@ def running_server() -> Iterator[ServerHandle]:
     object.__setattr__(settings, "enable_xhs_publish", False)
 
     init_db()
-    port = free_port()
+    listener, port = _reserve_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True, name="ui-paths-uvicorn")
+    thread = threading.Thread(
+        target=server.run,
+        kwargs={"sockets": [listener]},
+        daemon=True,
+        name="ui-paths-uvicorn",
+    )
     thread.start()
     base_url = f"http://127.0.0.1:{port}"
-    wait_ready(base_url)
-    handle = ServerHandle(base_url=base_url, port=port, server=server, thread=thread)
+    try:
+        wait_ready(base_url)
+    except BaseException:
+        # 服务没起来就别把 socket 晾在绑着状态：本 worker 的端口必须连带释放，
+        # 否则同一会话里后续模块会误以为端口被别的进程占用。
+        server.should_exit = True
+        thread.join(timeout=10)
+        listener.close()
+        raise
+    handle = ServerHandle(base_url=base_url, port=port, server=server, thread=thread, listener=listener)
     try:
         yield handle
     finally:

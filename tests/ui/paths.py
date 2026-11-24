@@ -122,6 +122,25 @@ def wait_text(page: Any, selector: str, text: str, timeout: int = 15000) -> bool
         return False
 
 
+def wait_snapshot(page: Any, selector: str, text: str, timeout: int = 15000) -> str:
+    """等到面板出现 ``text`` 时，返回**同一次** DOM 采样拿到的 ``innerText``。
+
+    「先 wait_for_function 再 inner_text」是两次独立采样：面板在两次之间被
+    ``loadSection`` 的 loading 占位短暂覆盖（``app-ops.js`` 的 renderState）
+    时，断言会读到占位文本而误报。这里用一次 evaluate 同时完成等待与取值，
+    消除该竞态；判定强度不变（仍然要求面板出现 ``text``）。
+    超时仍抛 Playwright TimeoutError，与旧的 wait_for_function 语义一致。
+    """
+    handle = page.wait_for_function(
+        "([sel, txt]) => { const el = document.querySelector(sel);"
+        " if (!el) return null; const inner = el.innerText || '';"
+        " return inner.includes(txt) ? inner : null; }",
+        arg=[selector, text],
+        timeout=timeout,
+    )
+    return handle.json_value()
+
+
 def state_of(page: Any, selector: str) -> str:
     try:
         return page.eval_on_selector(selector, "el => el.dataset.state || ''")
@@ -480,11 +499,7 @@ def path_d_publish_gate(page: Any, trace: harness.ApiTrace, base_url: str) -> li
         problems.check("block" in states, f"闸门没有出现 block 状态（实际 {sorted(states)}）")
         problems.check(gate.get("can_publish") is False, "存在阻断项时闸门却给出可发布")
 
-    page.wait_for_function(
-        "document.querySelector('#gate-checks')?.innerText.includes('项检查')",
-        timeout=15000,
-    )
-    gate_text = page.inner_text("#gate-checks")
+    gate_text = wait_snapshot(page, "#gate-checks", "项检查", timeout=15000)
     for token in ("提醒", "拦截", "样本不足"):
         problems.check(token in gate_text, f"闸门区没有展示「{token}」状态")
     problems.check("项检查" in gate_text, "闸门区缺少检查项汇总")
@@ -501,11 +516,8 @@ def path_d_publish_gate(page: Any, trace: harness.ApiTrace, base_url: str) -> li
         data = preflight.json() or {}
         problems.check(data.get("can_publish_for_real") is False, "真实发布未就绪，preflight 却返回可真实发布")
         problems.check(bool(data.get("blocking_reasons")), "preflight 未就绪却没有返回阻断原因")
-    page.wait_for_function(
-        "document.querySelector('#preflight-checks')?.innerText.includes('未就绪')",
-        timeout=30000,
-    )
-    problems.check("未就绪" in page.inner_text("#preflight-checks"), "preflight 面板没有明确显示未就绪")
+    preflight_text = wait_snapshot(page, "#preflight-checks", "未就绪", timeout=30000)
+    problems.check("未就绪" in preflight_text, "preflight 面板没有明确显示未就绪")
     return problems
 
 
