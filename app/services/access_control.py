@@ -75,7 +75,8 @@ SENSITIVE_RULES: tuple[SensitiveRule, ...] = (
     SensitiveRule(("PUT",), "/api/accounts", "目标账号更新"),
     SensitiveRule(("DELETE",), "/api/accounts", "目标账号删除"),
     SensitiveRule(("POST",), "/api/behavior", "行为预算与稳定性写入"),
-    SensitiveRule(("POST",), "/api/ops/schedule/run", "立即执行调度任务"),
+    SensitiveRule(("POST",), "/api/ops/schedule", "立即执行调度任务与从失败中恢复调度"),
+    SensitiveRule(("POST",), "/api/ops/recovery", "触发复盘逾期扫描（会访问外部站点并写入回收任务状态）"),
     SensitiveRule(("POST",), "/api/web-models", "外部网页模型生成（会启动浏览器）"),
     SensitiveRule(("POST",), "/api/vision", "图片理解（调用外部 VLM）"),
     SensitiveRule(("PUT",), "/api/workspace", "写入模型 API Key 与账号风格"),
@@ -83,6 +84,31 @@ SENSITIVE_RULES: tuple[SensitiveRule, ...] = (
     SensitiveRule(("POST",), "/api/publish", "发布准备、确认、取消、回收与实验档位"),
     SensitiveRule(("PUT",), "/api/publish", "发布相关配置写入"),
     SensitiveRule(("DELETE",), "/api/publish", "发布相关数据删除"),
+    # --- R2-4：补齐写路由覆盖（R1 §5.2 差集 35 条）--------------------
+    # 一律按「方法 + 族前缀」收口：前缀匹配只作用于上面列出的方法，同前缀的
+    # GET 读接口不受影响。族前缀让以后新增的子路由自动继承保护，避免再漏。
+    SensitiveRule(("PUT", "POST"), "/api/profile", "写入创作者档案与选题建议"),
+    SensitiveRule(("POST",), "/api/rag", "知识库检索与外部信号导入"),
+    SensitiveRule(
+        ("POST", "PUT"),
+        "/api/login-accounts",
+        "绑定采集/发布登录态（含启动浏览器登录）",
+    ),
+    SensitiveRule(("POST",), "/api/signals", "导入外部信号"),
+    SensitiveRule(("POST",), "/api/collection", "采集派生分析（视觉分析）"),
+    SensitiveRule(("POST",), "/api/engagement", "互动效果预览"),
+    SensitiveRule(
+        ("POST", "PATCH"),
+        "/api/owner-accounts",
+        "自有账号创建、更新与激活（影响发布身份）",
+    ),
+    SensitiveRule(("POST",), "/api/topics", "选题生成"),
+    SensitiveRule(
+        ("POST", "PATCH", "DELETE"),
+        "/api/jobs",
+        "内容任务创建/更新、素材上传与删除、付费生图与评估、文案润色",
+    ),
+    SensitiveRule(("POST", "PATCH", "DELETE"), "/api/calendar", "日历排期写入"),
     # 迁移 / 备份 / 恢复类管理接口：当前版本由 scripts/ 提供，这里预留 API 化后的入口
     SensitiveRule(("POST", "PUT", "DELETE"), "/api/admin", "迁移、备份与恢复等管理操作"),
     SensitiveRule(("POST", "PUT", "DELETE"), "/api/maintenance", "维护类管理操作"),

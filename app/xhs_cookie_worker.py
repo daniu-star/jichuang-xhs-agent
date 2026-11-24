@@ -131,11 +131,18 @@ def main() -> None:
                 write_status(login_dir, "failed", "未能提取到小红书Cookie")
                 return
 
-            # 原子写入Cookie文件
-            cookie_file.parent.mkdir(parents=True, exist_ok=True)
-            temp = cookie_file.with_suffix(".tmp")
-            temp.write_text(cookie_string, encoding="utf-8")
-            temp.replace(cookie_file)
+            # 原子写入Cookie文件（DPAPI 密文：明文落盘等于把账号交给任何
+            # 能读 data/ 的进程；加密失败抛错，本 worker 直接判定为失败，
+            # 绝不降级写明文）。
+            from app.services.secret_store import SecretStoreError, write_secret_text
+
+            try:
+                write_secret_text(cookie_file, cookie_string)
+            except (OSError, SecretStoreError) as exc:
+                write_status(
+                    login_dir, "failed", f"Cookie 加密保存失败：{type(exc).__name__}"
+                )
+                return
 
             # 统计关键Cookie项
             key_names = {"web_session", "a1", "webId", "access-token-creator.xiaohongshu.com"}

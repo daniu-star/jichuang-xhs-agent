@@ -15,6 +15,8 @@ import re
 import subprocess
 from typing import Any, Mapping, Optional
 
+from xhs_utils.xhs_core.runtime import node_child_env
+
 
 _JS_DIR = os.path.join(os.path.dirname(__file__), 'js')
 _CORE_JS_DIR = os.path.join(
@@ -51,6 +53,7 @@ def generate_b1(
             cwd=_JS_DIR,
             encoding='utf-8',
             errors='replace',
+            env=node_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f'b1 runtime failed to start: {exc}') from exc
@@ -106,14 +109,18 @@ def run_signer(
             payload[key] = context[key]
 
     try:
+        # payload 含完整 Cookie / a1：只能走 stdin，不能进 argv（进程命令行
+        # 对本机任意进程可见，ps / WMI CommandLine / 崩溃转储都会泄露）。
         proc = subprocess.run(
-            ['node', _SIGN_JS, json.dumps(payload, ensure_ascii=False)],
+            ['node', _SIGN_JS],
+            input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
             timeout=timeout,
             cwd=_JS_DIR,
             encoding='utf-8',
             errors='replace',
+            env=node_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -177,6 +184,7 @@ def generate_websectiga(
             cwd=_JS_DIR,
             encoding='utf-8',
             errors='replace',
+            env=node_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f'websectiga runtime failed to start: {exc}') from exc
@@ -231,18 +239,17 @@ def generate_profile_data(
     if telemetry_fi is not None:
         payload['telemetryFi'] = int(telemetry_fi)
     try:
+        # profileData 的输入含 documentCookie：同样改走 stdin。
         proc = subprocess.run(
-            [
-                'node',
-                _PROFILE_JS,
-                json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
-            ],
+            ['node', _PROFILE_JS],
+            input=json.dumps(payload, ensure_ascii=False, separators=(',', ':')),
             capture_output=True,
             text=True,
             timeout=timeout,
             cwd=_JS_DIR,
             encoding='utf-8',
             errors='replace',
+            env=node_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f'profileData runtime failed to start: {exc}') from exc

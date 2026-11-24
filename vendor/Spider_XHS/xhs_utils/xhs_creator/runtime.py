@@ -10,10 +10,9 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 from typing import Any, Mapping, Optional
 
-from xhs_utils.xhs_core.runtime import generate_websectiga
+from xhs_utils.xhs_core.runtime import generate_websectiga, node_child_env
 
 
 _ROOT = os.path.dirname(os.path.dirname(__file__))
@@ -33,16 +32,28 @@ _TIER_GATE = {
 _PROFILE_DATA_RE = re.compile(r'^[0-9a-f]{5000,20000}$', re.I)
 
 
-def _run_node(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess:
+def _run_node(
+    argv: list[str],
+    *,
+    timeout: float,
+    stdin_payload: Any = None,
+) -> subprocess.CompletedProcess:
+    input_text = (
+        None
+        if stdin_payload is None
+        else json.dumps(stdin_payload, ensure_ascii=False, separators=(',', ':'))
+    )
     try:
         return subprocess.run(
             argv,
+            input=input_text,
             capture_output=True,
             text=True,
             timeout=timeout,
             cwd=os.path.dirname(argv[1]),
             encoding='utf-8',
             errors='replace',
+            env=node_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f'Creator Node runtime failed to start: {exc}') from exc
@@ -119,17 +130,9 @@ def run_signer(
         if key in context:
             payload[key] = context[key]
 
-    temp_path = ''
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode='w', encoding='utf-8', suffix='.json', delete=False
-        ) as handle:
-            json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'))
-            temp_path = handle.name
-        proc = _run_node(['node', _SIGN_JS, f'@{temp_path}'], timeout=timeout)
-    finally:
-        if temp_path and os.path.exists(temp_path):
-            os.remove(temp_path)
+    # payload 含完整 Cookie：只能走 stdin。旧实现落 ~/.tmp 临时文件再以 @path
+    # 传参，进程被强杀时明文残留；argv 本身也对本机任意进程可见。
+    proc = _run_node(['node', _SIGN_JS], timeout=timeout, stdin_payload=payload)
     if proc.returncode != 0:
         message = (proc.stderr or proc.stdout or '').strip()
         raise RuntimeError(f'Creator signer failed: {message[:500]}')
@@ -156,8 +159,10 @@ def generate_profile_data(
     options: Mapping[str, Any],
     timeout: float = 10.0,
 ) -> str:
-    payload = json.dumps(dict(options), ensure_ascii=False, separators=(',', ':'))
-    proc = _run_node(['node', _PROFILE_JS, payload], timeout=timeout)
+    # options 含 documentCookie：改走 stdin，避免凭证进 argv。
+    proc = _run_node(
+        ['node', _PROFILE_JS], timeout=timeout, stdin_payload=dict(options)
+    )
     if proc.returncode != 0:
         message = (proc.stderr or proc.stdout or '').strip()
         raise RuntimeError(f'Creator profileData runtime failed: {message[:500]}')

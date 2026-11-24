@@ -15,7 +15,7 @@ from collections import Counter
 from typing import Any
 
 from app.db import connect, json_dump, json_load, row_dict, utc_now
-from app.services import integrations
+from app.services import integrations, untrusted
 
 VERSION = 1
 MAX_COVERS = 20
@@ -187,7 +187,7 @@ def _prompt(
     return (
         "只分析这张小红书笔记配图，不要分析正文或猜测作者经历。\n"
         f"这是同一篇笔记的第 {image_index}/{image_total} 张图。\n"
-        f"笔记标题：{_clean(signal.get('title'), 120)}\n"
+        f"笔记标题：\n{untrusted.wrap_untrusted('笔记标题', _clean(signal.get('title'), 120), limit=200)}\n"
         f"账号目标人群：{audience}；语气：{tone}；偏好视觉：{visual}\n"
         "请返回严格 JSON（不要 Markdown 代码块），字段："
         "subject（主体）、scene（场景）、composition（构图与机位）、"

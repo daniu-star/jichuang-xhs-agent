@@ -50,6 +50,7 @@ COMPONENT_ORDER: tuple[str, ...] = (
     "spider",
     "publisher",
     "ops_gate",
+    "local_guard",
 )
 
 # 本地内容生产所依赖的基础能力：坏掉时整体必须是 not_ready。
@@ -393,16 +394,61 @@ def _ops_gate_component(value: dict[str, Any], error: str) -> dict[str, Any]:
     )
 
 
+def _credential_info() -> dict[str, Any]:
+    """小红书 Cookie 的实际来源与加密能力（R4-09）。
+
+    目的是让「我的 Cookie 到底走哪条路」可观测：环境变量（未加密、会被子进程
+    继承）/ 文件 DPAPI 密文 / 历史明文 / 解不开（需重新扫码）/ 未配置。
+    """
+    try:
+        source = settings.credential_source()
+        encryption = settings.credential_encryption_available()
+    except Exception:  # noqa: BLE001 - 自检信息不能反过来让健康检查失败
+        LOGGER.warning("读取凭证来源失败", exc_info=True)
+        return {
+            "source": "unknown",
+            "encryption_available": None,
+            "reason": "credential_probe_failed",
+        }
+    info: dict[str, Any] = {"source": source, "encryption_available": encryption}
+    if source == "env_unencrypted":
+        info["warning"] = (
+            "Cookie 来自未加密的 XHS_COOKIES 环境变量：DPAPI 文件加密未生效，"
+            "且该明文会随环境变量被 Node/Playwright 子进程继承；"
+            "建议清空该变量，让凭证只保存在 XHS_COOKIE_FILE"
+        )
+    if not encryption:
+        from app.services.secret_store import protection_unavailable_reason
+
+        info["reason"] = protection_unavailable_reason()
+    return info
+
+
 def _components(
-    values: dict[str, dict[str, Any]], errors: dict[str, str]
+    values: dict[str, dict[str, Any]],
+    errors: dict[str, str],
+    request_scope: dict[str, Any] | None = None,
+    credentials: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
+    credentials = credentials or _credential_info()
+    spider = _spider_component(values["spider"], errors["spider"])
+    # R4-09：把凭证来源挂在采集组件上。只做可见性，不改变组件状态
+    # （走环境变量是一种显式选择，不代表采集不可用）。
+    spider["credential_source"] = credentials.get("source")
+    if credentials.get("source") == "env_unencrypted":
+        spider["reason"] = (
+            f"{spider['reason']}；Cookie 来自未加密的环境变量（XHS_COOKIES），文件加密未生效"
+        )
     return {
         "database": _database_component(values["database"], errors["database"]),
         "knowledge": _knowledge_component(values["knowledge"], errors["knowledge"]),
         "schema": _schema_component(values["schema"], errors["schema"]),
-        "spider": _spider_component(values["spider"], errors["spider"]),
+        "spider": spider,
         "publisher": _publisher_component(values["publisher"], errors["publisher"]),
         "ops_gate": _ops_gate_component(values["ops_gate"], errors["ops_gate"]),
+        # 本机防护策略（security.md §5）：不是外部依赖探测，而是"防护是否真的生效"。
+        # 绑到 0.0.0.0 时本层整体放行，必须在 ready 里降级可见，而不是只躺在日志里。
+        "local_guard": _local_guard_component(request_scope),
     }
 
 
@@ -458,12 +504,16 @@ def _readiness_payload(
     components: dict[str, dict[str, Any]],
     moment: datetime,
     correlation_id: str,
+    credentials: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     status = _overall_status(components)
     return {
         "ready": status == READY,
         "status": status,
         "mode": _mode(components),
+        # R4-09：/ready 与 /api/health 共用同一套凭据来源口径，
+        # 避免出现「健康页能看见 Cookie 走哪条路、就绪页看不见」。
+        "credential_source": (credentials or {}).get("source"),
         "components": components,
         "blocking_reasons": _blocking_reasons(components),
         "checked_at": moment.isoformat(),
@@ -475,28 +525,53 @@ def _readiness_payload(
 # --- 对外接口 -----------------------------------------------------------
 
 
+def _request_correlation_id() -> str:
+    """优先沿用当前请求链路的 correlation ID。
+
+    ``CorrelationMiddleware`` 已把 ID 写进 ``run_context``；健康检查如果每次
+    自己新生成一个，响应里的 ID 与访问日志里的 ID 就对不上，排障时无法把
+    「用户看到的这一次 /ready 503」和具体日志行关联起来。拿不到上下文
+    （后台线程、脚本直接调用）时才退化为新 ID。
+    """
+    try:
+        from app.services import run_context
+
+        current = str(getattr(run_context.current(), "correlation_id", "") or "")
+        if current:
+            return current
+    except Exception:  # noqa: BLE001 - 取上下文失败不能反过来让健康检查失败
+        pass
+    return _correlation_id()
+
+
 def liveness_snapshot() -> dict[str, Any]:
     """存活状态：只要进程能执行到这里就是 alive，不做任何外部探测。"""
     moment = _now()
     payload = _liveness_payload(moment)
-    payload["correlation_id"] = _correlation_id()
+    payload["correlation_id"] = _request_correlation_id()
     return payload
 
 
-def readiness_snapshot() -> dict[str, Any]:
-    """就绪状态：按能力分别判定，blocking_reasons 说明每一项为什么没就绪。"""
+def readiness_snapshot(request_scope: dict[str, Any] | None = None) -> dict[str, Any]:
+    """就绪状态：按能力分别判定，blocking_reasons 说明每一项为什么没就绪。
+
+    ``request_scope`` 传入 ASGI scope 的 server/client 二元组时，local_guard
+    能按真实 bind 地址判定是否暴露在通配网卡上（不传则按 fail-closed 本机处理）。
+    """
     values, errors = _collect()
-    components = _components(values, errors)
-    return _readiness_payload(components, _now(), _correlation_id())
+    credentials = _credential_info()
+    components = _components(values, errors, request_scope, credentials)
+    return _readiness_payload(components, _now(), _request_correlation_id(), credentials)
 
 
-def health_snapshot() -> dict[str, Any]:
+def health_snapshot(request_scope: dict[str, Any] | None = None) -> dict[str, Any]:
     """/api/health 的完整响应：兼容旧字段 + 存活/就绪/模式/能力。"""
     values, errors = _collect()
-    components = _components(values, errors)
+    credentials = _credential_info()
+    components = _components(values, errors, request_scope, credentials)
     moment = _now()
-    correlation_id = _correlation_id()
-    readiness = _readiness_payload(components, moment, correlation_id)
+    correlation_id = _request_correlation_id()
+    readiness = _readiness_payload(components, moment, correlation_id, credentials)
     liveness = _liveness_payload(moment)
     liveness["correlation_id"] = correlation_id
     return {
@@ -521,14 +596,62 @@ def health_snapshot() -> dict[str, Any]:
                 "checked_at",
                 "correlation_id",
                 "limit",
+                "credential_source",
             )
         },
         "mode": readiness["mode"],
         "components": components,
+        # R3：本机安全防护的实际生效策略（是否强制、允许的 host、是否要求客户端头）。
+        # 正式状态见 components["local_guard"]（degraded 会进 blocking_reasons）；
+        # 这里保留顶层字段给既有前端/运维脚本按老路径读取。
+        "local_guard": _local_guard_policy(request_scope),
+        # R4-09：小红书 Cookie 的实际来源（env_unencrypted / dpapi / plaintext_file /
+        # undecryptable / unreadable / absent）与是否具备真正的静态加密能力。
+        # 环境变量优先是既有契约，这里只负责「让它可见」，不改优先级。
+        "credential_source": credentials.get("source"),
+        "credentials": credentials,
         "blocking_reasons": readiness["blocking_reasons"],
         "correlation_id": correlation_id,
         "checked_at": moment.isoformat(),
     }
+
+
+def _local_guard_component(
+    request_scope: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """把本机防护策略折成 component：degraded 会进 blocking_reasons 和 /ready。"""
+    policy = _local_guard_policy(request_scope)
+    if policy.get("error"):
+        return _component(
+            DEGRADED, "读取本机防护策略失败，无法确认防护是否生效", policy=policy
+        )
+    if not policy.get("enforced"):
+        return _component(
+            DEGRADED,
+            f"服务绑定在 {policy.get('bind_host') or '通配地址'}，本机防护已整体放行"
+            "（只剩访问令牌模式在挡）",
+            policy=policy,
+        )
+    warnings = [str(item) for item in (policy.get("warnings") or [])]
+    if warnings:
+        return _component(
+            DEGRADED, "本机防护策略告警：" + "；".join(warnings[:2]), policy=policy
+        )
+    hosts = policy.get("allowed_hosts") or []
+    return _component(
+        READY, f"本机防护生效（白名单 {len(hosts)} 个 host）", policy=policy
+    )
+
+
+def _local_guard_policy(request_scope: dict[str, Any] | None = None) -> dict[str, Any]:
+    """给 /api/health 用的本机防护策略快照；读不到时降级为可识别的错误标记。"""
+    from app.services import local_guard
+
+    try:
+        return local_guard.describe_policy(request_scope)
+    except Exception:  # noqa: BLE001 - 自检信息不能反过来让健康检查失败
+        LOGGER.warning("读取本机防护策略失败", exc_info=True)
+        return {"enforced": None, "error": "describe_policy_failed"}
 
 
 def publish_blocking_reasons(

@@ -145,10 +145,22 @@ function signFull(input) {
   return out;
 }
 
-function main() {
+// 输入可经 argv[2]（含 `@file` 形式）或 stdin 传入。
+// 调用方必须优先用 stdin：payload 含完整 Cookie / a1，经 argv 传递会让
+// 凭证出现在本机任何进程都可见的命令行（ps / WMI CommandLine / 崩溃转储）里。
+function readPayloadText() {
   const arg = process.argv[2];
-  const raw = arg && arg.startsWith('@') ? fs.readFileSync(arg.slice(1), 'utf8') : arg;
-  const input = JSON.parse(raw);
+  if (arg) {
+    return arg.startsWith('@') ? fs.readFileSync(arg.slice(1), 'utf8') : arg;
+  }
+  if (process.stdin.isTTY) {
+    throw new Error('sign payload must be provided via argv[2] or stdin');
+  }
+  return fs.readFileSync(0, 'utf8') || '{}';
+}
+
+function main() {
+  const input = JSON.parse(readPayloadText());
   process.stdout.write(JSON.stringify(signFull(input)) + '\n');
 }
 

@@ -1,6 +1,7 @@
 'use strict';
 
 const CryptoJS = require('crypto-js');
+const fs = require('fs');
 const reference = require('./reference_profile.json');
 
 const DES_KEY = CryptoJS.enc.Utf8.parse('zbp30y86');
@@ -86,8 +87,22 @@ function generateProfileData(options = {}) {
   return encodeProfileData(buildProfileFields(options));
 }
 
+// profileData 的输入含 documentCookie：优先走 stdin，避免凭证出现在进程命令行
+// （ps / WMI CommandLine / 崩溃转储对本机任意进程可见）。
+function readOptionsText() {
+  const arg = process.argv[2];
+  if (arg) {
+    return arg;
+  }
+  if (process.stdin.isTTY) {
+    throw new Error('profileData payload must be provided via argv[2] or stdin');
+  }
+  return fs.readFileSync(0, 'utf8') || '{}';
+}
+
 function main() {
-  const options = process.argv[2] ? JSON.parse(process.argv[2]) : {};
+  const optionsText = readOptionsText();
+  const options = optionsText ? JSON.parse(optionsText) : {};
   const profileData = generateProfileData(options);
   process.stdout.write(`${JSON.stringify({
     profileData,

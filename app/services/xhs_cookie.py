@@ -12,6 +12,7 @@ from typing import Any
 from app.config import Settings, _clean_cookie_text, settings
 from app.connectors.spider_xhs import spider_xhs
 from app.db import utc_now
+from app.services import secret_store
 
 
 KEY_COOKIE_NAMES = {
@@ -102,6 +103,14 @@ def get_cookie_status() -> dict[str, Any]:
         except (json.JSONDecodeError, OSError):
             pass
     source = _cookie_source_label()
+    # 换机器 / 换 Windows 用户后 DPAPI 解不开：这不是「未登录」，而是登录态
+    # 不可用，UI 必须提示重新扫码，否则用户只会看到一句莫名其妙的「未登录」。
+    needs_reauth = (
+        not configured
+        and source == "file"
+        and secret_store.secret_text_state(settings.xhs_cookie_file)
+        == secret_store.STATE_UNDECRYPTABLE
+    )
     return {
         "configured": configured,
         "cookie_source": source,
@@ -113,6 +122,10 @@ def get_cookie_status() -> dict[str, Any]:
         "masked_preview": _mask_cookie(cookie) if cookie else "",
         "login_browser_running": login_browser_running,
         "login_status": login_status,
+        "needs_reauth": needs_reauth,
+        "reattach_hint": "登录态需要重新扫码（本机凭证换用户或机器后无法解密）"
+        if needs_reauth
+        else "",
     }
 
 
@@ -121,11 +134,15 @@ def save_cookie(cookies: str) -> dict[str, Any]:
     cleaned = _clean_cookie_text(cookies)
     if not cleaned:
         raise ValueError("Cookie内容为空或格式不正确")
-    # 写入Cookie文件
+    # 写入Cookie文件。R3 起文件内容是 dpapi: 密文：Cookie 是本机最高价值的
+    # 凭证，明文落盘等于任何能读 data/ 的进程都能接管账号。
     cookie_file = Path(settings.xhs_cookie_file)
-    _atomic_write(cookie_file, cleaned)
-    # 更新当前进程环境变量，使settings.xhs_cookies立即生效
-    os.environ["XHS_COOKIES"] = cleaned
+    secret_store.write_secret_text(cookie_file, cleaned)
+    # 不再把 Cookie 写进 os.environ：环境变量会被所有子进程（含 Node 签名器、
+    # Playwright 浏览器进程）继承，等于把凭证广播给本机任意进程。
+    # 文件（上一行）已是权威来源，settings.xhs_cookies 在 env 缺失时正好读它；
+    # 这里顺手摘掉 .env 可能预置的旧值，避免它覆盖刚保存的新值。
+    os.environ.pop("XHS_COOKIES", None)
     # 重置Spider_XHS客户端，强制下次使用新Cookie
     spider_xhs._reset_client()
     # 校验关键Cookie项

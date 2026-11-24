@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import uuid
@@ -16,6 +17,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from app.config import settings
+from app.services import secret_store
+
+LOGGER = logging.getLogger(__name__)
 
 COOKIE_FIELDS = (
     "name",
@@ -103,14 +107,144 @@ def _clean_cookies(cookies: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _atomic_json(path: Path, payload: Any) -> None:
+    """原子写 JSON：同目录临时文件 → chmod 0600 → 替换。
+
+    任何一步失败都要删掉临时文件：凭证内容即使加密过，残留的 `.tmp` 仍是
+    可被同一用户解密的密文，没有任何理由把它留在磁盘上。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
-        os.chmod(temp, 0o600)
-    except OSError:
-        pass
-    temp.replace(path)
+        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
+        temp.replace(path)
+    except BaseException:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+# Cookie 落盘格式 v1：整个 Cookie 列表用 DPAPI 加密成一个 `dpapi:` 字符串，
+# 与元数据（采集时间、昵称、头像）同放一个 JSON。加密失败时
+# `secret_store.protect` 抛 SecretStoreError，写入直接中断——绝不落明文。
+COOKIE_SCHEMA = 1
+COOKIE_PAYLOAD_FIELD = "protected"
+COOKIE_META_FIELDS = ("captured_at", "creator_name", "creator_avatar")
+
+
+def atomic_write_cookies(
+    path: Path,
+    cookies: Iterable[dict[str, Any]],
+    *,
+    meta: dict[str, Any] | None = None,
+) -> None:
+    """把 Cookie 列表加密后原子写盘（0600 + 临时名替换）。"""
+    clean = _clean_cookies(cookies)
+    payload: dict[str, Any] = {"schema": COOKIE_SCHEMA, "cookie_count": len(clean)}
+    for field in COOKIE_META_FIELDS:
+        value = (meta or {}).get(field)
+        if value not in (None, ""):
+            payload[field] = value
+    payload[COOKIE_PAYLOAD_FIELD] = secret_store.protect(
+        json.dumps(clean, ensure_ascii=False)
+    )
+    _atomic_json(path, payload)
+
+
+def _load_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def read_cookie_meta(path: Path) -> dict[str, str]:
+    """读 Cookie 文件里的非凭证元数据（采集时间/昵称/头像）。
+
+    v1 密文格式与历史明文快照都把元数据放在顶层，所以两种都能读到；
+    返回的字典只含 `COOKIE_META_FIELDS` 中的字符串字段，绝不包含 Cookie 值。
+    """
+    raw = _load_json_object(path)
+    if not raw:
+        return {}
+    return {
+        field: raw[field]
+        for field in COOKIE_META_FIELDS
+        if isinstance(raw.get(field), str) and raw[field]
+    }
+
+
+def _migrate_plaintext_cookies(
+    path: Path, cookies: list[dict[str, Any]], raw: dict[str, Any] | None
+) -> None:
+    """把历史明文快照就地加密重写（懒迁移）。
+
+    这是 best-effort：只读文件系统、权限不足、DPAPI 不可用都只记一条
+    warning，**读到的数据照常返回**。「写不了」不等于「读不到」，否则一次
+    迁移失败就会表现成「掉登录」。
+    """
+    if not cookies:
+        return
+    meta = {
+        field: raw[field]
+        for field in COOKIE_META_FIELDS
+        if isinstance(raw, dict) and isinstance(raw.get(field), str)
+    }
+    try:
+        atomic_write_cookies(path, cookies, meta=meta)
+    except Exception as exc:  # noqa: BLE001 - 迁移失败不得影响读取
+        LOGGER.warning(
+            "历史明文 Cookie 快照就地加密失败，本次仍按明文使用：%s（%s）",
+            path.name,
+            type(exc).__name__,
+        )
+        return
+    LOGGER.info("历史明文 Cookie 快照已就地加密：%s", path.name)
+
+
+def read_cookies(path: Path) -> list[dict[str, Any]]:
+    """读 Cookie 文件，兼容历史明文格式。
+
+    支持三种形状：
+    - v1：`{"schema":1,"protected":"dpapi:..."}`（当前写入格式）
+    - 旧会话快照：`{"cookies":[...]}`（明文列表）
+    - 最旧格式：顶层就是明文列表
+    读到历史明文时会**顺手**加密重写（懒迁移），这样已装旧版本的机器不必
+    停服手工迁移。解密失败返回空列表（fail-closed），调用方拿不到 Cookie
+    就不会发起认证请求。
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(raw, list):
+        cookies = _clean_cookies(raw)
+        _migrate_plaintext_cookies(path, cookies, None)
+        return cookies
+    if not isinstance(raw, dict):
+        return []
+    protected = raw.get(COOKIE_PAYLOAD_FIELD)
+    if isinstance(protected, str) and protected.strip():
+        plain = secret_store.unprotect(protected)
+        if not plain:
+            return []
+        try:
+            decoded = json.loads(plain)
+        except ValueError:
+            return []
+        return _clean_cookies(decoded) if isinstance(decoded, list) else []
+    legacy = raw.get("cookies")
+    if isinstance(legacy, list):
+        cookies = _clean_cookies(legacy)
+        _migrate_plaintext_cookies(path, cookies, raw)
+        return cookies
+    return []
 
 
 def save_snapshot(
@@ -141,7 +275,7 @@ def save_snapshot(
     normalised = normalise_roles(roles, default=())
     merged_roles = normalise_roles([*existing_roles, *normalised], default=(ROLE_PUBLISH,))
     now = _now()
-    _atomic_json(directory / "cookies.json", clean_cookies)
+    atomic_write_cookies(directory / "cookies.json", clean_cookies)
     metadata = {
         "key": key,
         "account_id": str(account_id or ""),
@@ -170,17 +304,19 @@ def load_snapshot(key: str) -> dict[str, Any] | None:
     if not clean or not re.fullmatch(r"[A-Za-z0-9_-]{4,80}", clean):
         return None
     directory = _root() / clean
+    cookie_file = directory / "cookies.json"
+    if not cookie_file.exists():
+        return None
     try:
         metadata = json.loads((directory / "account.json").read_text(encoding="utf-8"))
-        cookies = json.loads((directory / "cookies.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(metadata, dict) or not isinstance(cookies, list):
+    if not isinstance(metadata, dict):
         return None
     return {
         **metadata,
         "roles": normalise_roles(metadata.get("roles")),
-        "cookies": _clean_cookies(cookies),
+        "cookies": read_cookies(cookie_file),
     }
 
 

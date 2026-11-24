@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -10,6 +11,11 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
+
+LOGGER = logging.getLogger(__name__)
+
+# 环境变量里的凭证会绕开 DPAPI 静态加密；只在第一次生效时告警，避免每次读配置刷屏。
+_ENV_CREDENTIAL_WARNED = False
 
 
 @dataclass(frozen=True)
@@ -121,15 +127,56 @@ class Settings:
 
     @property
     def xhs_cookies(self) -> str:
+        # 优先级保持既有契约（env 优先），但 env 生效时必须可见：它会绕开
+        # DPAPI 静态加密，而且明文会随 os.environ 被 Node/Playwright 子进程继承。
+        global _ENV_CREDENTIAL_WARNED
         direct = os.getenv("XHS_COOKIES", "").strip()
         if direct:
+            if not _ENV_CREDENTIAL_WARNED:
+                _ENV_CREDENTIAL_WARNED = True
+                LOGGER.warning(
+                    "XHS_COOKIES 环境变量生效：本次运行使用未加密的环境变量凭证，"
+                    "文件加密（DPAPI）不会生效，且该值会随环境变量被子进程继承；"
+                    "如无必要请清空它，让凭证只保存在 XHS_COOKIE_FILE（%s）。"
+                    "当前来源可用 /api/health 的 credential_source 查看。",
+                    self.xhs_cookie_file or "<未配置>",
+                )
             return _clean_cookie_text(direct)
         if not self.xhs_cookie_file:
             return ""
-        path = Path(self.xhs_cookie_file)
-        if not path.exists() or not path.is_file():
-            return ""
-        return _clean_cookie_text(path.read_text(encoding="utf-8-sig"))
+        # 文件可能是 dpapi: 密文（R3 起写路径加密），读取统一走 secret_store：
+        # 兼容历史明文，并在读到明文时就地加密重写（best-effort，失败不影响读取）。
+        from app.services.secret_store import read_secret_text
+
+        return _clean_cookie_text(read_secret_text(self.xhs_cookie_file))
+
+    def credential_source(self) -> str:
+        """小红书 Cookie 的实际来源（供 /api/health 与 doctor 展示）。
+
+        - ``env_unencrypted``：来自 ``XHS_COOKIES`` 环境变量，未加密、且会被子进程继承；
+        - ``dpapi``：来自 ``XHS_COOKIE_FILE`` 的 DPAPI 密文；
+        - ``plaintext_file``：文件仍是历史明文（懒迁移尚未成功）；
+        - ``undecryptable``：密文解不开（换机器/换 Windows 用户，需要重新扫码）；
+        - ``unreadable`` / ``absent``：读不到 / 未配置。
+        """
+        if os.getenv("XHS_COOKIES", "").strip():
+            return "env_unencrypted"
+        if not self.xhs_cookie_file:
+            return "absent"
+        from app.services.secret_store import secret_text_state
+
+        state = secret_text_state(self.xhs_cookie_file)
+        return {
+            "protected": "dpapi",
+            "plaintext": "plaintext_file",
+            "missing": "absent",
+        }.get(state, state)
+
+    def credential_encryption_available(self) -> bool:
+        """本机是否有真正的静态加密能力（仅 Windows DPAPI）。"""
+        from app.services.secret_store import protection_available
+
+        return protection_available()
 
     def web_model_cookies(self, provider: str) -> str:
         path = self.web_model_cookie_file

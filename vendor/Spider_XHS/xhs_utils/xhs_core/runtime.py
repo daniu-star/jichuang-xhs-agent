@@ -13,6 +13,18 @@ _JS_DIR = os.path.join(os.path.dirname(__file__), 'js')
 _WEBSECTIGA_CLI = os.path.join(_JS_DIR, 'websectiga_cli.js')
 _WEBSECTIGA_RE = re.compile(r'^[0-9a-f]{64}$', re.I)
 
+#: 不得继承给 Node 子进程的环境变量。凭证只应经 stdin/文件传入，
+#: 环境变量会被所有后代进程继承，等同把 Cookie 广播给本机任意进程。
+SENSITIVE_ENV_KEYS = ('XHS_COOKIES',)
+
+
+def node_child_env() -> dict[str, str]:
+    """返回剔除凭证类变量后的子进程环境（Node 签名器不需要它们）。"""
+    env = dict(os.environ)
+    for key in SENSITIVE_ENV_KEYS:
+        env.pop(key, None)
+    return env
+
 
 def run_node_json(
     argv: list[str],
@@ -31,6 +43,8 @@ def run_node_json(
             text=True,
             cwd=os.path.dirname(argv[1]) if len(argv) > 1 else None,
             timeout=timeout,
+            encoding='utf-8',
+            env=node_child_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f'Node runtime failed to start: {exc}') from exc
@@ -84,4 +98,4 @@ def generate_websectiga(
     return token.lower()
 
 
-__all__ = ['run_node_json', 'generate_websectiga']
+__all__ = ['node_child_env', 'run_node_json', 'generate_websectiga']

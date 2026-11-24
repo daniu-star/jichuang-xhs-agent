@@ -687,34 +687,36 @@ def save_creator_cookie(raw: str) -> dict[str, Any]:
         raise IntegrationError("Cookie 不能为空")
     if len(cookie) > 200_000:
         raise IntegrationError("Cookie 过长")
-    CREATOR_COOKIE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CREATOR_COOKIE_FILE.write_text(cookie, encoding="utf-8")
     try:
-        os.chmod(CREATOR_COOKIE_FILE, 0o600)
-    except OSError:
-        pass
+        # 与发布 Cookie 同一套本机保护：DPAPI 密文落盘，加密失败即中断，
+        # 绝不降级写明文。
+        secret_store.write_secret_text(CREATOR_COOKIE_FILE, cookie)
+    except secret_store.SecretStoreError as exc:
+        raise IntegrationError(f"创作者 Cookie 加密保存失败：{exc}") from exc
     return creator_status()
 
 
 def creator_cookie() -> str:
-    if not CREATOR_COOKIE_FILE.is_file():
-        return ""
-    try:
-        return CREATOR_COOKIE_FILE.read_text(encoding="utf-8-sig").strip()
-    except OSError:
-        return ""
+    # 兼容历史明文文件；读到明文时就地加密重写（best-effort，失败不影响读取）。
+    return secret_store.read_secret_text(CREATOR_COOKIE_FILE)
 
 
 def creator_status() -> dict[str, Any]:
     cookie = creator_cookie()
+    state = secret_store.secret_text_state(CREATOR_COOKIE_FILE)
+    needs_reauth = state == secret_store.STATE_UNDECRYPTABLE
+    if needs_reauth:
+        message = "登录态需要重新扫码（本机凭证换用户或机器后无法解密）"
+    elif cookie:
+        message = "创作者 Cookie 已配置"
+    else:
+        message = "尚未配置创作者平台 Cookie，无法读取创作者数据"
     return {
         "configured": bool(cookie),
         "source": "creator_cookie",
-        "message": (
-            "创作者 Cookie 已配置"
-            if cookie
-            else "尚未配置创作者平台 Cookie，无法读取创作者数据"
-        ),
+        "cookie_state": state,
+        "needs_reauth": needs_reauth,
+        "message": message,
     }
 
 

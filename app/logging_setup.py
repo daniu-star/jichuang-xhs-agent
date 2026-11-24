@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
@@ -163,6 +164,36 @@ def reset_file_logging() -> None:
     _STATE.update(handler=None, path=None, logger=None)
 
 
+def install_loguru_redaction(stream=None) -> bool:
+    """把 loguru 的输出也接进统一脱敏管道。
+
+    ``vendor/Spider_XHS`` 里的采集器用 loguru 打日志（默认 sink 是 stderr），
+    不经过 ``logging`` 的 ``SecretRedactingFilter``；一旦有人把 Cookie 打进
+    debug 日志，凭证会直接落到控制台/重定向文件里。这里把 loguru 的默认
+    sink 换成一个「先脱敏、再写出」的 sink。loguru 未安装时返回 False
+    （本项目主依赖里没有 loguru，只有 vendor 采集器需要）。
+    """
+    try:
+        from loguru import logger as loguru_logger
+    except Exception:  # noqa: BLE001 - loguru 是可选依赖
+        return False
+
+    target = stream if stream is not None else sys.stderr
+
+    def _sink(message) -> None:  # type: ignore[no-untyped-def]
+        text = redact_secrets(str(message).rstrip("\n"))
+        try:
+            target.write(text + "\n")
+            target.flush()
+        except Exception:  # noqa: BLE001 - 输出流已关闭时不要影响业务
+            pass
+
+    loguru_logger.remove()
+    loguru_logger.add(_sink, level="DEBUG", format="{message}", colorize=False)
+    _STATE["loguru_sink"] = _sink
+    return True
+
+
 def install_file_logging(
     log_dir: str | Path | None = None,
     *,
@@ -224,6 +255,8 @@ def install_file_logging(
     target.addHandler(handler)
     # 控制台等既有 handler 一并脱敏，避免同一个 Cookie 只被文件日志挡住
     install_secret_filter(target)
+    # vendor 采集器用 loguru，默认 sink 绕过了 logging，这里统一接管
+    install_loguru_redaction()
 
     _STATE.update(handler=handler, path=path, logger=target)
     return path
@@ -239,6 +272,7 @@ __all__ = [
     "SecretRedactingFilter",
     "current_handler",
     "install_file_logging",
+    "install_loguru_redaction",
     "install_secret_filter",
     "redact_secrets",
     "reset_file_logging",
