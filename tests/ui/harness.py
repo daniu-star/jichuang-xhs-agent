@@ -108,8 +108,17 @@ def running_server() -> Iterator[ServerHandle]:
     # UI 路径断言的是「能力未就绪时界面如实写未就绪」。这个前提不能取决于
     # 操作者本机是否填了真实 Cookie：否则用户一填好 Cookie，preflight 变绿，
     # 这些断言反而失败。测试内固定为「无 Cookie + 发布关闭」的可复现状态。
+    #
+    # settings 是进程级冻结对象，这里的改动必须在退出时还原：xdist 的 loadscope
+    # 会把 tests/ui 与其它模块分到同一个 worker，若把 xhs_cookie_file 永久改成 ""，
+    # 同 worker 后续的隔离守卫/凭证卫生用例会读到空路径而失败（R12 并行 flake 即此因）。
+    saved_settings = (settings.xhs_cookie_file, settings.enable_xhs_publish)
     object.__setattr__(settings, "xhs_cookie_file", "")
     object.__setattr__(settings, "enable_xhs_publish", False)
+
+    def _restore_settings() -> None:
+        object.__setattr__(settings, "xhs_cookie_file", saved_settings[0])
+        object.__setattr__(settings, "enable_xhs_publish", saved_settings[1])
 
     init_db()
     listener, port = _reserve_port()
@@ -130,12 +139,14 @@ def running_server() -> Iterator[ServerHandle]:
         server.should_exit = True
         thread.join(timeout=10)
         listener.close()
+        _restore_settings()
         raise
     handle = ServerHandle(base_url=base_url, port=port, server=server, thread=thread, listener=listener)
     try:
         yield handle
     finally:
         problems = handle.stop()
+        _restore_settings()
         if problems:
             raise RuntimeError("；".join(problems))
 
