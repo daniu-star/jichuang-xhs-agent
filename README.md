@@ -364,7 +364,7 @@ API 文档在 <http://127.0.0.1:8765/docs>。
 ### Cookie 与密钥存储
 
 - API Key 与发布账号 Cookie 落盘前都走 Windows DPAPI；DPAPI 不可用时写入直接失败（fail-closed），不会退回明文，也不会用可逆编码冒充加密。DPAPI 密文绑定当前 Windows 用户与本机：**换机或换用户后无法解密，需要重新填写 API Key、重新登录发布账号**。非 Windows 平台没有等价的本机密钥，当前实现一律 fail-closed（加密/解密都拒绝），不支持在 macOS/Linux 上保存凭据。
-- **本机现状（R13）**：升级前的历史明文凭证已迁移为 DPAPI 密文。迁移前口径：12 个凭证文件中 10 个明文（`data/publish_accounts/*/cookies.json` 2 个 + `data/publish_sessions/*/account_cookies.json` 8 个）、2 个已加密；迁移后口径：0 个明文、12 个全部加密，复检 `scripts/migrate_cookies.py --dry-run --json` 的 `plaintext_files` 为 0、`failed` 为 0。迁移前自动备份在 `data/credential_backups/20261124T104828444658Z/`（`backup-manifest.json` + `publish_accounts/` + `publish_sessions/`），可用 `--restore-latest` 回滚。
+- **本机现状（R13）**：升级前的历史明文凭证已迁移为 DPAPI 密文。迁移前口径：12 个凭证文件中 10 个明文（`data/publish_accounts/*/cookies.json` 2 个 + `data/publish_sessions/*/account_cookies.json` 8 个）、2 个已加密；迁移后口径：0 个明文、12 个全部加密，复检 `scripts/migrate_cookies.py --dry-run --json` 的 `plaintext_files` 为 0、`failed` 为 0。迁移前自动备份在 `data/credential_backups/20261124T104828444658Z/`（`backup-manifest.json` + `publish_accounts/` + `publish_sessions/`）；**备份本身也是 DPAPI 封套**（`--seal-backups` 已对历史明文备份就地密封，`--restore-latest` 先解封、校验原始 SHA256 再原子回写），因此「0 明文」对 live 路径与备份路径同时成立。
 - **新部署 / 换机**：首次启动前必须**停服**执行迁移（旧实例、旧代码在线时会再次写回明文，必须先停旧实例）。迁移脚本为 `scripts/migrate_cookies.py`（只打印文件名，不打印 Cookie 值）：
 
 ```powershell
@@ -403,7 +403,7 @@ python scripts\migrate_cookies.py --restore-latest   # 需要回滚时执行（�
 - 判据：`classification=profile_in_use`；底层是 Chromium `exitCode=21`（`CHROME_RESULT_CODE_PROFILE_IN_USE`），通常是同账号上一场发布会话仍持有 `browser-profile`。
 - 产品行为：在**累计最多 15s** 的等待窗口内轮询 profile 锁释放（每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。（常量：`LAUNCH_PROFILE_IN_USE_ATTEMPTS=3`、`LAUNCH_PROFILE_WAIT_SECONDS=15.0`、`LAUNCH_PROFILE_WAIT_POLL_SECONDS=0.5`。）
 - 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
-- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复。R12 收尾提交 `61f4009`（UI 脚手架退出时还原被改写的全局 settings，并行 flake 定因）之后：串行全量 **912 passed / 0 failed**（`pytest -q`，637.80s）；并行 `pytest -n 4 --dist loadscope` 已**两连跑全绿**（`912 passed in 284.28s` 与 `267.20s`，证据 `/d/tmp/r12_a_evidence.log`）。曾观察到一次 playwright 同步栈卡死，**未取得独立定因、修复后未复现**；但不代表启动失败不会再发生。
+- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复。R12 收尾提交 `61f4009`（UI 脚手架退出时还原被改写的全局 settings，并行 flake 定因）之后 R13 收尾（`9cbe79b`：db / accounts / publishing 三处拆分 + schema 29 + 新增 48 例发布运行时直测）实测：串行全量 **973 passed / 0 failed**（`pytest -q --timeout=600`，620.33s；另一路分段复跑 `961 passed` + `tests/ui 12 passed`，590.21s + 65.95s）；并行 `pytest -n 4 --dist loadscope` 两段全绿（`973 passed in 308.48s` 与 `384.22s`，证据 `/d/tmp/qa_r13_parallel2.log` + `.xml`）。曾观察到一次 playwright 同步栈卡死，**未取得独立定因、修复后未复现**；但不代表启动失败不会再发生。
 
 **2. 其它启动失败**
 
