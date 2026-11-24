@@ -292,7 +292,8 @@ def account_context(
     owner: dict[str, Any] = {}
     try:
         owner = owner_accounts.get_account(account_id or owner_accounts.current_account_id())
-    except Exception:  # noqa: BLE001 - 账号服务异常不应阻断选题
+    except Exception as exc:  # noqa: BLE001 - 账号服务异常不应阻断选题
+        LOGGER.debug("读取账号语境失败，按空语境继续：%s", type(exc).__name__, exc_info=True)
         owner = {}
     style = dict(owner.get("style") or {})
     # 只有默认账号继承旧 workspace 风格；独立账号的空风格必须保持为空，
@@ -325,7 +326,8 @@ def account_context(
                     "purpose": str(item.get("purpose") or ""),
                 }
             )
-    except Exception:  # noqa: BLE001 - 目标账号读取失败不应阻断选题/初稿
+    except Exception as exc:  # noqa: BLE001 - 目标账号读取失败不应阻断选题/初稿
+        LOGGER.debug("读取目标账号失败，按空列表继续：%s", type(exc).__name__, exc_info=True)
         target_accounts = []
     return {
         "account_id": owner_id,
@@ -578,7 +580,8 @@ def _current_account_id() -> str:
 
     try:
         return owner_accounts.current_account_id()
-    except Exception:  # noqa: BLE001 - 账号表未迁移时保持旧行为
+    except Exception as exc:  # noqa: BLE001 - 账号表未迁移时保持旧行为
+        LOGGER.debug("读取当前账号失败，回退 default：%s", type(exc).__name__, exc_info=True)
         return "default"
 
 

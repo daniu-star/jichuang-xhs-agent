@@ -323,7 +323,7 @@ def _post_json(
         detail = ""
         try:
             detail = exc.read(600).decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001
+        except (OSError, ValueError):  # 响应体不可读时只保留状态码
             pass
         raise IntegrationError(
             f"模型服务返回 HTTP {exc.code}：{detail or exc.reason}"

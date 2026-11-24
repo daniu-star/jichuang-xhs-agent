@@ -7,6 +7,7 @@ Key 或没有封面时明确标注阻断/规则兜底，不伪造“已分析”
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -16,6 +17,8 @@ from typing import Any
 
 from app.db import connect, json_dump, json_load, row_dict, utc_now
 from app.services import integrations, untrusted
+
+LOGGER = logging.getLogger(__name__)
 
 VERSION = 1
 MAX_COVERS = 20
@@ -43,7 +46,8 @@ SUMMARY_STATUSES = ("pending", "running", "completed", "failed", "blocked", "ski
 def _style() -> dict[str, Any]:
     try:
         style = integrations.public_workspace().get("account_style") or {}
-    except Exception:  # noqa: BLE001 - 画像读取失败不阻断视觉分析
+    except Exception as exc:  # noqa: BLE001 - 画像读取失败不阻断视觉分析
+        LOGGER.debug("读取账号画像失败，按空画像继续：%s", type(exc).__name__)
         style = {}
     if not isinstance(style, dict):
         return {}
@@ -756,7 +760,8 @@ def prompt_context() -> str:
     """给生图提示词使用的压缩版总结；没有数据时返回空串。"""
     try:
         data = latest_summary()
-    except Exception:  # noqa: BLE001 - 视觉总结缺失不应阻断生图
+    except Exception as exc:  # noqa: BLE001 - 视觉总结缺失不应阻断生图
+        LOGGER.debug("读取视觉总结失败，按无总结继续：%s", type(exc).__name__)
         return ""
     if data.get("status") not in {"completed", "blocked"}:
         return ""

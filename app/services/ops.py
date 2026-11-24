@@ -253,7 +253,8 @@ def _db_integrity() -> str:
         with connect() as conn:
             row = conn.execute("PRAGMA quick_check").fetchone()
         return str(row[0]) if row else "unknown"
-    except Exception:  # noqa: BLE001 - 诊断信息不应让日报整体失败
+    except Exception as exc:  # noqa: BLE001 - 诊断信息不应让日报整体失败
+        LOGGER.warning("数据库 quick_check 诊断失败：%s", type(exc).__name__)
         return "unavailable"
 
 

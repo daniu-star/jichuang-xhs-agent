@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from typing import Any
 
 from app.db import connect, json_dump, json_load, utc_now
 from app.services import image_direction, visual_summary
 from app.services.agent import account_context, get_job
+
+LOGGER = logging.getLogger(__name__)
 
 CACHE_STEP = "image_set"
 PLAN_VERSION = 6
@@ -117,7 +120,8 @@ def _copy_hash(job: dict[str, Any]) -> str:
 def _summary_meta() -> tuple[dict[str, Any], str]:
     try:
         outer = visual_summary.latest_summary()
-    except Exception:  # noqa: BLE001 - 视觉总结缺失不应阻断配图
+    except Exception as exc:  # noqa: BLE001 - 视觉总结缺失不应阻断配图
+        LOGGER.debug("读取视觉总结失败，按无总结继续：%s", type(exc).__name__)
         return {}, ""
     if not isinstance(outer, dict):
         return {}, ""
@@ -133,7 +137,8 @@ def _style_bible(
 ) -> dict[str, Any]:
     try:
         context = account_context()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 账号语境读取失败时按空语境继续
+        LOGGER.debug("读取账号语境失败，按空语境继续：%s", type(exc).__name__)
         context = {}
     requested = _clean(requested_style, 40)
     if requested and requested not in {"follow_batch", "跟随本批封面"}:
@@ -147,7 +152,8 @@ def _style_bible(
     visual_notes = ""
     try:
         visual_notes = _clean(visual_summary.prompt_context(), 700)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 视觉提示读取失败时按无提示继续
+        LOGGER.debug("读取视觉提示失败，按无提示继续：%s", type(exc).__name__)
         visual_notes = ""
     if requested.startswith("实拍") or requested in {"真实摄影", "写实摄影"}:
         visual_notes = "实拍质感：自然光、真实皮肤纹理、生活化场景。"

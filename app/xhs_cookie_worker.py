@@ -109,7 +109,8 @@ def main() -> None:
                 # 检查页面是否还在（用户可能关闭了标签页）
                 try:
                     _ = page.url
-                except Exception:
+                except Exception as exc:
+                    LOGGER.debug("登录轮询页面已不可用：%s", type(exc).__name__)
                     write_status(login_dir, "failed", "浏览器页面已关闭")
                     return
                 remaining = int(deadline - time.time())

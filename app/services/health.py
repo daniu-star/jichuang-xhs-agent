@@ -545,7 +545,7 @@ def _request_correlation_id() -> str:
         current = str(getattr(run_context.current(), "correlation_id", "") or "")
         if current:
             return current
-    except Exception:  # noqa: BLE001 - 取上下文失败不能反过来让健康检查失败
+    except (ImportError, AttributeError, RuntimeError):  # 取上下文失败不能反过来让健康检查失败
         pass
     return _correlation_id()
 

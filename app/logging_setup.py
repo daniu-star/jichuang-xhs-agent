@@ -185,7 +185,7 @@ def install_loguru_redaction(stream=None) -> bool:
         try:
             target.write(text + "\n")
             target.flush()
-        except Exception:  # noqa: BLE001 - 输出流已关闭时不要影响业务
+        except (OSError, ValueError):  # 输出流已关闭/编码不可写时不要影响业务
             pass
 
     loguru_logger.remove()

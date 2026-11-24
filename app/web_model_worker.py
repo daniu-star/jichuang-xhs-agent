@@ -83,7 +83,8 @@ def first_visible(page, selectors: list[str]):
                 item = locator.nth(index)
                 if item.is_visible():
                     return item
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug("选择器可见性探测失败（%s）：%s", selector, type(exc).__name__)
             continue
     return None
 
@@ -94,7 +95,8 @@ def response_locator(page, selectors: list[str]):
             locator = page.locator(selector)
             if locator.count():
                 return locator
-        except Exception:
+        except Exception as exc:
+            LOGGER.debug("选择器计数探测失败（%s）：%s", selector, type(exc).__name__)
             continue
     return page.locator("__jicreate_no_response__")
 

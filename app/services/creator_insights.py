@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import threading
 import time
@@ -16,6 +17,8 @@ from urllib.parse import urlparse
 
 from app.config import settings
 from app.services import publish_accounts
+
+LOGGER = logging.getLogger(__name__)
 
 HOME_URL = "https://creator.xiaohongshu.com/new/home"
 CACHE_SECONDS = 300
@@ -448,14 +451,15 @@ def _save_snapshot(result: dict[str, Any]) -> None:
         temp = _SNAPSHOT_PATH.with_name(_SNAPSHOT_PATH.name + ".tmp")
         temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         temp.replace(_SNAPSHOT_PATH)
-    except Exception:  # noqa: BLE001 - 快照写失败不影响本次真实数据返回
-        pass
+    except Exception as exc:  # noqa: BLE001 - 快照写失败不影响本次真实数据返回
+        LOGGER.debug("账号快照写入失败：%s", type(exc).__name__)
 
 
 def _load_snapshot(account_key: str = "") -> dict[str, Any] | None:
     try:
         payload = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - 没有快照/文件损坏都按没有处理
+    except Exception as exc:  # noqa: BLE001 - 没有快照/文件损坏都按没有处理
+        LOGGER.debug("账号快照读取失败（不存在或损坏）：%s", type(exc).__name__)
         return None
     if not isinstance(payload, dict):
         return None

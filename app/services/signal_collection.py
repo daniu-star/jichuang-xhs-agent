@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from typing import Any
@@ -15,6 +16,8 @@ from app.db import connect, json_dump, json_load, row_dict, utc_now
 from app.services import collection, run_context
 from app.services.agent import save_signals
 from app.services.signal_dedupe import collapse_signals
+
+LOGGER = logging.getLogger(__name__)
 
 TASK_SIGNAL_COLLECT = "signal_collect"
 TASK_MANUAL_EVIDENCE = "manual_evidence"
@@ -321,7 +324,8 @@ def _enrich_details(notes: list[dict[str, Any]]) -> int:
     try:
         if not spider_xhs.status().get("ready"):
             return 0
-    except Exception:  # noqa: BLE001 - 状态探测失败时保留列表数据
+    except Exception as exc:  # noqa: BLE001 - 状态探测失败时保留列表数据
+        LOGGER.debug("采集器状态探测失败，跳过详情补全：%s", type(exc).__name__)
         return 0
     enriched = 0
     for note in notes[:MAX_DETAIL_ENRICH]:
@@ -329,7 +333,8 @@ def _enrich_details(notes: list[dict[str, Any]]) -> int:
             continue
         try:
             detail = spider_xhs.fetch_note_detail(str(note["url"]))
-        except Exception:  # noqa: BLE001 - 详情失败时继续用搜索列表字段
+        except Exception as exc:  # noqa: BLE001 - 详情失败时继续用搜索列表字段
+            LOGGER.debug("笔记详情采集失败（%s），继续用列表字段：%s", note.get("url", ""), type(exc).__name__)
             continue
         if not detail:
             continue
