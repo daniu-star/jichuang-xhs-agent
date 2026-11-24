@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # 手动触发：不改代码也能复跑同一套闸门（排查偶发、验证环境变更时用）。
+  workflow_dispatch:
 
 # 同一分支的新提交取消旧跑，避免排队跑旧代码浪费 runner。
 concurrency:
@@ -57,6 +59,18 @@ jobs:
           }
           if ($failed -ne 0) { exit 1 }
           Write-Host "all frontend bundles parsed"
+
+      - name: Preflight
+        # R13 P3-9：把人工开跑前的 preflight 纳入 CI。这里**不加** --block-on-fail：
+        # 干净 checkout 没有 .env/Cookie，登录态缺失会被判为阻塞项、退出码 2（本机在
+        # 无 .env 的 worktree + 空数据目录上实测 EXIT=2），加门禁会让 CI 首跑必红。
+        # 默认模式仍保留历史退出码：解释器过旧→2、采集依赖缺失→4、知识库缺失→3，
+        # 数据目录/DB/表结构/登录态只打印诊断，正是 CI 需要的语义（能挡住环境坏了，不挡匿名）。
+        env:
+          JICHUANG_DATA_DIR: ${{ runner.temp }}/jichuang-ci
+        run: |
+          New-Item -ItemType Directory -Force "$env:JICHUANG_DATA_DIR" | Out-Null
+          python scripts/preflight.py
 
       - name: Backend tests
         # tests/conftest.py 在导入 app.* 之前就把测试环境钉死了（新建临时 JICHUANG_DATA_DIR、
