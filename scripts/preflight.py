@@ -127,6 +127,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"       当前知识库目录配置：{settings.knowledge_dir}")
         print("       处理方式：恢复知识库目录，或用 JICHUANG_KNOWLEDGE_DIR 指向正确位置。")
 
+    # schema 阻塞时把「解除阻塞的命令」直接渲染出来（消息里只有文件名，这里给可复制调用）
+    if any(item.get("id") == "schema" and item.get("status") == startup_gate.BLOCK for item in gate["checks"]):
+        print(f'       处理方式："{sys.executable}" scripts/migrate_db.py          # 迁移前自动备份')
+        print(f'                 "{sys.executable}" scripts/migrate_db.py --check  # 只读判定，不改库')
+
     blocking = gate["blocking"]
     warnings = gate["warnings"]
     if blocking and args.block_on_fail:

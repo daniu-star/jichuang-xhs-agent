@@ -468,7 +468,9 @@ def test_live_success_with_injected_fetcher_marks_executor_done(monkeypatch):
 
 def test_schema_v28_has_recovery_executor_columns():
     version = db.schema_version()
-    assert version["current"] == db.SCHEMA_VERSION == 28
+    # R13 升到 v29（删除 content_assets.has_ai_label），这里保留「当前版本等于代码目标
+    # 版本」的断言强度，只同步字面量。
+    assert version["current"] == db.SCHEMA_VERSION == 29
     assert (28, "v4_recovery_executor") in db.MIGRATIONS
     assert db._MIGRATION_HANDLERS[28] is db._migration_v4_recovery_executor
     with connect() as conn:

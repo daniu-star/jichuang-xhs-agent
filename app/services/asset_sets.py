@@ -148,7 +148,6 @@ def _insert_asset(
     is_cover: bool = False,
     model: str = "",
     prompt_hash: str = "",
-    has_ai_label: bool = False,
     generation_ms: int = 0,
 ) -> None:
     path = _asset_dir(job_id) / filename
@@ -157,9 +156,9 @@ def _insert_asset(
         """
         INSERT INTO content_assets
         (job_id, set_id, filename, position, role, is_cover, selected, size,
-         width, height, model, prompt_hash, has_ai_label, generation_ms,
+         width, height, model, prompt_hash, generation_ms,
          created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             job_id,
@@ -174,7 +173,6 @@ def _insert_asset(
             height,
             model,
             prompt_hash,
-            1 if has_ai_label else 0,
             int(generation_ms or 0),
             utc_now(),
             utc_now(),
@@ -354,7 +352,6 @@ def register_generated(
                 is_cover=offset == 0,
                 model=str(item.get("model") or ""),
                 prompt_hash=prompt_hash,
-                has_ai_label=bool(item.get("has_ai_label")),
                 generation_ms=int(item.get("elapsed_ms") or 0),
             )
     return list_assets(job_id)
@@ -408,7 +405,6 @@ def register_single_generated(
             is_cover=is_cover,
             model=str(item.get("model") or ""),
             prompt_hash=str(item.get("prompt_hash") or ""),
-            has_ai_label=bool(item.get("has_ai_label")),
             generation_ms=int(item.get("elapsed_ms") or 0),
         )
         if old:
