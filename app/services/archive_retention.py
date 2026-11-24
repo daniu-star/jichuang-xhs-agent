@@ -176,8 +176,8 @@ def prune_all(
 ) -> dict[str, Any]:
     """清理两类归档，每个目录记一条日志。**永不抛异常**。
 
-    ``prepare()`` 每次发布前调用它：发布路径上的维护动作不能因为磁盘权限、
-    文件占用而把一次正常发布变成失败。
+    R13 起由调度器每日 ``archive_prune`` 任务调用（23:40，best-effort）；
+    发布主链路 ``publishing.prepare()`` 不再做文件清理，避免维护动作影响发布。
     """
     results: dict[str, dict[str, Any]] = {}
     try:

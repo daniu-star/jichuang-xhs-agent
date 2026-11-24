@@ -121,6 +121,7 @@ JOBS: tuple[DailyJob, ...] = (
     DailyJob("account_refresh", "目标账号到期刷新", "09:00", "review_candidates"),
     DailyJob("publish_recovery_scan", "发布复盘到期扫描", "10:00", "recover"),
     DailyJob("daily_report", "生成运营日报", "23:30", "report"),
+    DailyJob("archive_prune", "诊断归档清理", "23:40", "service"),
 )
 
 
@@ -255,11 +256,33 @@ def _run_publish_recovery_scan() -> dict[str, Any]:
     }
 
 
+def _run_archive_prune() -> dict[str, Any]:
+    """每日清理诊断归档（launch_errors / publish-*.log）。
+
+    R13 从 ``publishing.prepare()`` 主链路挪到这里：发布准备不再顺手做文件清理，
+    维护动作按固定周期执行；``prune_all`` 内部永不抛异常，外面仍兜一层，避免
+    单次维护失败拖垮整轮调度。
+    """
+    from app.services import archive_retention
+
+    try:
+        result = archive_retention.prune_all()
+    except Exception:  # noqa: BLE001 - 维护动作失败不能影响其它定时任务
+        LOGGER.warning("定时归档清理失败（不影响发布）", exc_info=True)
+        return {"ok": False, "deleted": 0, "errors": 0}
+    return {
+        "ok": bool(result.get("ok")),
+        "deleted": int(result.get("deleted") or 0),
+        "errors": int(result.get("errors") or 0),
+    }
+
+
 RUNNERS: dict[str, Callable[[], dict[str, Any]]] = {
     "trend_collect": _run_trend_collect,
     "account_refresh": _run_account_refresh,
     "publish_recovery_scan": _run_publish_recovery_scan,
     "daily_report": _run_daily_report,
+    "archive_prune": _run_archive_prune,
 }
 
 
