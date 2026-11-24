@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -19,6 +20,8 @@ from app.db import connect, json_dump, json_load, row_dict, utc_now
 from app.services.agent import get_job
 from app.services import content_gate
 from app.services.content_gate import ACTIVE_SESSION_STATUSES
+
+LOGGER = logging.getLogger(__name__)
 
 # --- Playwright 连接与工作进程的所有权（V2-0-05） -------------------------
 # 谁创建谁关闭，跨进程不共享所有权：
@@ -497,6 +500,9 @@ def list_assets(content_job_id: int) -> list[dict[str, Any]]:
     try:
         return package_assets(content_job_id)
     except Exception:  # noqa: BLE001 - 旧数据库尚未迁移时回退文件目录
+        LOGGER.exception(
+            "发布素材清单读取失败，回退目录扫描 content_job_id=%s", content_job_id
+        )
         asset_dir = settings.assets_dir / str(content_job_id)
         if not asset_dir.exists():
             return []
@@ -914,8 +920,8 @@ def _sync_worker_status(session_id: str) -> None:
         from app.services.behavior import import_action_file
 
         import_action_file(session_id, "publish", session_dir / "actions.jsonl")
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - 动作日志缺失不阻断状态同步
+        LOGGER.exception("发布动作日志入账失败 session_id=%s", session_id)
     if not status_path.exists():
         return
     try:

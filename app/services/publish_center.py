@@ -7,6 +7,7 @@ publisher / publishing / content_gate 的只读状态聚合成一个响应，避
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -24,6 +25,8 @@ from app.services import (
 )
 from app.services.agent import get_job, list_jobs
 from app.services.publisher import list_assets, list_publish_sessions, publisher_health
+
+LOGGER = logging.getLogger(__name__)
 
 TITLE_MAX = content_gate.TITLE_MAX
 TITLE_MIN = 6
@@ -130,6 +133,7 @@ def _account_state() -> dict[str, Any]:
     try:
         targets = accounts.list_watch_targets()
     except Exception:  # noqa: BLE001 - 账号表异常不应让整个工作台不可用
+        LOGGER.exception("工作台读取账号列表失败，按无账号降级")
         targets = []
     items = [
         {
@@ -167,6 +171,7 @@ def _target_reference() -> list[dict[str, str]]:
     try:
         rows = accounts.list_watch_targets(status="active")
     except Exception:  # noqa: BLE001 - 目标账号读取失败不应阻断文案打磨
+        LOGGER.exception("目标账号读取失败，文案打磨跳过目标参考")
         return []
     targets: list[dict[str, str]] = []
     for item in rows[:3]:
@@ -186,12 +191,14 @@ def _target_reference() -> list[dict[str, str]]:
 def _quota_state(account_id: str) -> dict[str, Any]:
     try:
         slot = publishing.slot_status()
-    except Exception as exc:  # noqa: BLE001
-        slot = {"allowed": False, "reason": f"发布档位读取失败：{exc}"}
+    except Exception:  # noqa: BLE001 - 档位读取失败按不可发布降级
+        LOGGER.exception("发布档位读取失败")
+        slot = {"allowed": False, "reason": "发布档位读取失败，请稍后重试"}
     try:
         budget = behavior.daily_budget_status("publish", account_id)
-    except Exception as exc:  # noqa: BLE001
-        budget = {"allowed": False, "reason": f"发布预算读取失败：{exc}"}
+    except Exception:  # noqa: BLE001 - 预算读取失败按不可发布降级
+        LOGGER.exception("发布预算读取失败")
+        budget = {"allowed": False, "reason": "发布预算读取失败，请稍后重试"}
     return {"slot": slot, "budget": budget}
 
 
@@ -200,6 +207,7 @@ def _job_item(job: dict[str, Any], account_id: str) -> dict[str, Any]:
     try:
         asset_summary = asset_sets.summary(job["id"])
     except Exception:  # noqa: BLE001 - 旧数据库尚未迁移时按文件清单降级
+        LOGGER.exception("素材摘要读取失败，按文件清单降级 job_id=%s", job["id"])
         asset_summary = {
             "total_count": len(assets),
             "selected_count": len(assets),
@@ -212,8 +220,13 @@ def _job_item(job: dict[str, Any], account_id: str) -> dict[str, Any]:
         gate = content_gate.evaluate(
             job["id"], account_id=account_id, visibility_account_id=account_id
         )
-    except Exception as exc:  # noqa: BLE001
-        gate = {"can_publish": False, "blocking": [], "error": str(exc)}
+    except Exception:  # noqa: BLE001 - 闸门异常按不可发布降级
+        LOGGER.exception("发布闸门计算失败 job_id=%s", job["id"])
+        gate = {
+            "can_publish": False,
+            "blocking": [],
+            "error": "发布闸门暂时不可用，请稍后重试",
+        }
     blocking = gate.get("blocking") or []
     return {
         "id": job["id"],
@@ -277,7 +290,8 @@ def workbench() -> dict[str, Any]:
         integrations.provider_config("llm")
         workspace = integrations.public_workspace()
         copy_ready = bool(workspace.get("configured"))
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - 配置读取失败按未配置降级
+        LOGGER.exception("工作台读取模型/发布配置失败")
         workspace = {}
         copy_ready = False
     return {

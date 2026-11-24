@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from app.config import settings
+
+LOGGER = logging.getLogger(__name__)
 
 
 XHS_URL = "https://www.xiaohongshu.com"
@@ -38,8 +41,8 @@ def detect_login(context) -> bool:
         for c in cookies:
             if c.get("name") == "web_session" and c.get("value", "").strip():
                 return True
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - 读不到 Cookie 只能按未登录处理
+        LOGGER.warning("读取登录 Cookie 失败，按未登录处理", exc_info=True)
     return False
 
 
@@ -98,8 +101,9 @@ def main() -> None:
                     continue
                 try:
                     logged_in = detect_login(context)
-                except Exception:
-                    pass
+                except Exception:  # noqa: BLE001 - 轮询检测失败留待下一轮
+                    LOGGER.debug("登录轮询检测失败", exc_info=True)
+                    logged_in = False
                 if logged_in:
                     break
                 # 检查页面是否还在（用户可能关闭了标签页）

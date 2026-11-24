@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 from datetime import datetime, timezone
@@ -8,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from app.config import settings
+
+LOGGER = logging.getLogger(__name__)
 
 
 PROVIDERS = {
@@ -162,8 +165,8 @@ def save_debug(page, run_dir: Path) -> None:
             ),
             encoding="utf-8",
         )
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 - 调试快照失败不影响主流程
+        LOGGER.debug("调试快照写入失败", exc_info=True)
 
 
 def main(run_id: str) -> None:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import re
 import sys
@@ -26,6 +27,8 @@ from app.services.collection import (
 )
 
 CONNECTOR_VERSION = "spider-xhs-readonly-v2.2.1"
+
+LOGGER = logging.getLogger(__name__)
 
 # 上游依赖与本地仓库：缺任何一项都无法构造真实客户端。
 SPIDER_DEPENDENCIES: tuple[str, ...] = ("curl_cffi", "execjs", "loguru")
@@ -546,8 +549,8 @@ class SpiderXhsAdapter:
         if self._client is not None:
             try:
                 self._client.http.close()
-            except Exception:
-                pass
+            except Exception:  # noqa: BLE001 - 关闭失败只影响资源回收
+                LOGGER.debug("关闭上游 HTTP 客户端失败", exc_info=True)
         self._client = None
 
     @classmethod

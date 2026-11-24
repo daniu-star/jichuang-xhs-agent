@@ -164,6 +164,6 @@ def owner_account_activate(account_id: str):
             outcome="ok",
             detail={"display_name": account["display_name"]},
         )
-    except Exception:  # noqa: BLE001 - 审计失败不阻断账号切换
-        pass
+    except Exception:  # noqa: BLE001 - 审计失败不阻断账号切换，但必须留痕
+        LOGGER.exception("账号切换审计写入失败 account_id=%s", account["id"])
     return account
