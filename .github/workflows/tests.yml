@@ -5,29 +5,81 @@ on:
     branches: [main]
   pull_request:
 
+# 同一分支的新提交取消旧跑，避免排队跑旧代码浪费 runner。
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# 只读权限：测试不写仓库，也不发版。
+permissions:
+  contents: read
+
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 产品是 Windows 原生（DPAPI、PowerShell 启动脚本、Playwright 浏览器），
+    # 在 ubuntu 上跑只能覆盖一半，也与 PRD 声明的「Windows pytest」不符。
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Windows runner 默认控制台编码是 cp1252/GBK，子进程输出与中文断言需要 UTF-8。
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          python -m playwright install --with-deps chromium
-      - name: Compile
+          # 并行/超时/覆盖率依赖（pytest-xdist / pytest-timeout / pytest-cov）已写进
+          # requirements-dev.txt，CI 与本地装的是同一套版本约束。
+          pip install -r requirements.txt -r requirements-dev.txt
+          python -m playwright install chromium
+
+      - name: Compile backend
         run: python -m compileall -q app scripts
+
+      - name: Check frontend syntax
+        shell: pwsh
+        run: |
+          $failed = 0
+          Get-ChildItem app/static -Filter *.js -Recurse | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { $failed = 1; Write-Host "syntax error: $($_.Name)" }
+          }
+          if ($failed -ne 0) { exit 1 }
+          Write-Host "all frontend bundles parsed"
+
       - name: Backend tests
+        # tests/conftest.py 在导入 app.* 之前就把测试环境钉死了（新建临时 JICHUANG_DATA_DIR、
+        # 关调度器、关 LLM/视觉补全、固定发布开关），并且用 os.environ 直接赋值，不用 setdefault。
+        # 因此这里再设同名变量不会改变测试行为，只保留给「不经过 conftest 的脚本」兜底。
+        # 与本地 `python -m pytest tests` 的差异只剩并行度：CI 是 4 核，用 -n 4 把套件压进超时预算内。
+        # 不再 `--ignore=tests/ui`：windows-latest 已装 Chromium，9 条 UI 用例应随 PR 一起跑。
         env:
           JICHUANG_DATA_DIR: ${{ runner.temp }}/jichuang-ci
-          ENABLE_SCHEDULER: "false"
-          JICHUANG_ALLOW_AUTO_PUBLISH: "false"
-        run: python -m pytest -q --ignore=tests/ui
+        run: |
+          New-Item -ItemType Directory -Force reports | Out-Null
+          # --timeout 给“浏览器/子进程卡死”兜底：没有它，卡住的用例会吃掉整个 job 的
+          # 30min 预算才失败；本机最长用例约 73s，600s 只拦真卡死，不会误杀慢用例。
+          python -m pytest -q -n 4 -rs --durations=20 --timeout=600 --junitxml=reports/pytest.xml
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-reports
+          path: reports/pytest.xml
+          if-no-files-found: ignore
+
       - name: RAG evaluation
         env:
           JICHUANG_DATA_DIR: ${{ runner.temp }}/jichuang-ci

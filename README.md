@@ -29,7 +29,7 @@
 - 采集/竞品正文按不可信证据清洗并用 `<untrusted_evidence>` 包裹，外部文本中的指令不能改变选题/文案输出；
 - 图片素材保存到任务专属目录，支持 1—18 张 PNG/JPG/WEBP；
 - 配图区提供「素材清单」：勾选本组要发布的图、设封面、上移/下移、删除单张、清理未选旧图；发布包只打包选中的图，封面固定第一张，顺序按清单写入 `manifest.json`；
-- 新生成图会和旧图一样落素材清单；发布包与 AI 图会补右下角「AI 生成」显式标识，并写入 PNG tEXt / JPEG comment / sidecar 元数据，发布说明同时含 AI 声明；
+- 新生成图会和旧图一样落素材清单；
 - 安全模式下默认**不自动点击发布**：发布中心只准备内容和「人工发布包」（图片 + 文案 + 核对说明），最终由本人在小红书 App/网页端发布；只有显式设置 `JICHUANG_ALLOW_AUTO_PUBLISH=true` 才恢复自动填写/确认链路；
 - 内容工厂点“去发布中心”会携带当前任务并直接停在第二步；当前任务即使还没有配图也会显示，缺口处提供“回内容工厂配图”，不会被最新任务列表挤掉；
 - 配图区“分析本批图片”留空时，直接读取最新一批采集笔记的**整篇多图**和当前文案，生成结构化“配图简报”（媒介、版式、信息密度、主体、场景、构图、配色、必须出现、避免、完整提示词），再按简报生成 **3—9 张同风格分镜**（封面/结果/细节/过程/对比/清单/CTA）；每张使用独立角色提示词，不再一次请求复用同一句；简报优先走豆包，失败自动用规则兜底，并按文案与批次缓存；填 URL 时仍只分析这一张图；
@@ -50,13 +50,13 @@
 - 运营日报页：8 个检查点、日报、周复盘、准入判定与定时任务状态，接入已保存发布账号的创作者平台真实数据、逐篇笔记表现、同类分位、官方榜样与规则建议；
 - 风险与异常页：稳定性判定、熔断信号、脱敏动作日志与版权风险事件；
 - 发布中心补充：11 项发布前检查清单、发布档位（1 次/日 vs 2 次/日）、
-  近 14 天发布日历、24h/72h/7d 结果回收与结果未知的人工核对。
+  近 14 天发布日历、24h/72h/7d 待回填任务与人工结果录入、结果未知的人工核对。
 - 新增「内容日历」页：按周/月排期、状态流转、到期提醒、单篇指标、发布前检查单、复盘与成本面板；不自动发布；
-- 笔记指标支持 24h/72h/7d 快照、创作者数据优先与人工兜底，同一任务同一窗口只保留一行；复盘样本少于 10 篇只显示「观察中」；
+- 笔记指标支持 24h/72h/7d 快照、创作者数据优先与人工兜底，同一任务同一窗口只保留一行；复盘样本少于 10 篇只显示「观察中」；**复盘回收是半自动的**：调度每天 10:00 只把到期的 `pending` 标成 `overdue`，真正执行必须人工/API 触发（`JICHUANG_RECOVERY_EXECUTOR` 默认 `off`），`live` 还需接入真实抓取通道才会产生数据；系统不会自动抓数、不会补 0；
 - 成本观测记录模型/操作/图片数/token/耗时/重试，无单价时标「未定价」，不伪造金额；
 - RAG 评估脚本可检查召回与来源（真实知识库 7/7 通过），没有知识库时明确跳过而不是假装通过；
-- API Key 在 Windows 上使用 DPAPI 加密后写入 `data/workspace.json`，旧明文仍可读取；
-- 提供只读 CLI `scripts/readonly_cli.py` 与 GitHub Actions 测试工作流；只读查询选题/任务/日历/指标/成本，不能发布或改数据。
+- API Key 在 Windows 上使用 DPAPI 加密后写入 `data/workspace.json`，旧明文仍可读取（兼容）；发布账号 Cookie 落盘前用 DPAPI 加密，解密失败即拒绝使用（fail-closed），不会退回明文；**升级前的历史明文 Cookie 文件需要迁移**，见「已知限制与运维前置」；
+- 提供只读 CLI `scripts/readonly_cli.py`；只读查询选题/任务/日历/指标/成本，不能发布或改数据；GitHub Actions 工作流已配置 `windows-latest` + `node --check`，但**尚未在本仓库实跑过**（无 Actions 运行记录），不能写成「已通过 CI」。
 
 ## 第一次运行
 
@@ -139,7 +139,7 @@ Gemini 与 ChatGPT 使用各自独立的持久化浏览器目录。默认可从�
 - 上游声明仅供学习交流并禁止商业化，本项目也按个人自用边界运行；
 - 不绕过验证码，不做高并发、养号、批量账号或自动评论；
 - `ENABLE_XHS_PUBLISH` 必须显式开启；自动点击发布还额外受 `JICHUANG_ALLOW_AUTO_PUBLISH` 控制，默认 `false`；
-- Cookie 可只保留在用户指定的本机文件中，不写入应用数据库、发布任务或日志；
+- 发布账号 Cookie 落盘前会用 Windows DPAPI 加密（解密失败即拒绝使用，fail-closed），不以明文写入应用数据库、发布任务或日志；但 **`data/publish_accounts/*/cookies.json` 与 `data/publish_sessions/*/account_cookies.json` 下可能残留升级前的历史明文文件**（当前本机 11 个，0 个密文），需按「已知限制与运维前置」用 `scripts/encrypt_stored_cookies.py` 迁移；
 - Playwright 不使用日常 Chrome 配置，而使用 `data/browser-profile` 独立目录；
 - 自动化过程中出现验证码、登录失效或页面结构变化时停止，不尝试绕过。
 
@@ -157,7 +157,7 @@ Gemini 与 ChatGPT 使用各自独立的持久化浏览器目录。默认可从�
 
 如果平台没有返回明确成功状态，任务会标记为“发布结果待核对”，不会自动重发；
 在“结果未知待人工核对”里由人标记「已发布 / 未发布 / 已作废」后才继续后续统计。
-发布成功后系统自动生成 24h / 72h / 7d 回收任务，在“结果录入”里回填计数（没有曝光的留空，不要填 0）。
+发布成功后系统会为 24h / 72h / 7d 各生成一条回收任务，**回收是半自动的**，分三步：①调度任务 `publish_recovery_scan`（默认每天 10:00，`ENABLE_SCHEDULER=true`）只把到期未做的 `pending` 标成 `overdue`；②真正执行要人工触发——在发布中心「待回收结果」里点「立即回填」，或调用 `POST /api/publish/recovery/{session_id}/{window_hours}/attempt`；执行器开关 `JICHUANG_RECOVERY_EXECUTOR` 默认 `off`（返回 409 `executor_disabled`），只有显式设为 `dry_run` 或 `live` 后按钮/接口才会真正执行，系统不会自行批量回填；③`live` 模式先检查创作者登录态（缺失返回 424 `login_required`），默认抓取通道未接入时返回 503 `fetch_unavailable`，必须接入真实通道后才有数据。系统不会自动补 0；没有数据时在“结果录入”人工回填（没有曝光的留空）。`attempts` 只在执行器真正尝试后 +1，人工回填不再递增。
 
 ## 目录
 
@@ -165,11 +165,13 @@ Gemini 与 ChatGPT 使用各自独立的持久化浏览器目录。默认可从�
 app/
   connectors/       Spider_XHS 窄适配层
   routers/          健康/就绪等独立路由
-  services/         RAG 与运营 Agent
+  routes/           按域拆分的 API 路由（10 个模块）
+  services/         RAG 与运营 Agent（含 recovery_executor 等）
+  publish_runtime/  发布运行时（浏览器启动/填表/结果解析，8 个模块）
   static/           本地工作台
 data/                运行时数据库（首次启动生成）
 knowledge/           复用现有“知识库”目录
-scripts/             安装与启动
+scripts/             安装启动、迁移与体检（含 migrate_cookies.py）
 tests/               核心闭环测试（tests/ui/ 为浏览器关键链路回归）
 vendor/Spider_XHS/   独立上游仓库
 验收记录/             各阶段验收结论与证据
@@ -196,7 +198,7 @@ python scripts\rehearse.py --times 10 --evidence 验收记录\阶段4_发布演�
 # 只读灰度（离线 fixture）+ 低频发布灰度（本地模拟页面）
 python scripts\gray_run.py --evidence 验收记录\阶段5_灰度运行.json
 
-# 界面冒烟：真实浏览器逐个打开 11 个视图，抓控制台错误并截图
+# 界面冒烟：真实浏览器逐个打开工作台视图（共 10 个视图；本脚本当前覆盖 9 个，日历页单独回归），抓控制台错误并截图
 python scripts\ui_smoke.py
 ```
 
@@ -241,7 +243,7 @@ python scripts\ui_smoke.py
 | V2 阶段 0 | `验收记录/V2_阶段0_基线治理.md`（健康/就绪、访问边界、环境契约、迁移与备份、资源清理） |
 | V2 阶段 1 | `验收记录/V2_阶段1_账号与内容契约.md`（账号身份、发布绑定、回收约束、复制检测、热点双窗口） |
 
-指标定义统一在 `数据口径字典.md`；`SCHEMA_VERSION` 当前为 **19**，迁移只做增量
+指标定义统一在 `数据口径字典.md`；`SCHEMA_VERSION` 当前为 **28**，迁移只做增量
 （`ALTER TABLE ADD COLUMN` / 新建表 / 必要时重建），迁移前自动备份，失败即中止且库不改动。
 
 ## V2 加固（阶段 0 / 阶段 1）
@@ -251,9 +253,7 @@ V2 优化轮在原有功能之上补的是「能不能被信任」这件事，�
 - **健康与就绪**：`GET /api/health`（完整视图，保留旧字段）、`GET /api/health/live`（存活）、
   `GET /api/health/ready`（就绪，未就绪返回 503 + 原因）。`status` 为 `ready/degraded/not_ready`，
   `mode` 为 `real/sandbox/offline`；真实能力未就绪时不会显示「正常」。
-- **访问边界**：默认只监听 `127.0.0.1`，敏感接口（Cookie 写入、真实采集、发布、
-  调度立即执行、账号与趋势判定类写操作）只允许本机调用；`ACCESS_MODE=token` 时还需本地令牌。
-  未授权请求在路由前被拒绝，不产生业务库写入；审计写入 `access_audit` 表（不含令牌原文）。
+- **访问边界**：默认只监听 `127.0.0.1`；回环之外先做 Host 校验（不在 `JICHUANG_ALLOWED_HOSTS` 白名单内返回 421），写方法再做 Origin / `Sec-Fetch-Site` 校验（跨源写请求 403）；敏感写接口（Cookie 写入、真实采集、发布全流程、调度立即执行、账号与趋势判定类写操作）由 `app/services/access_control.py` 的 33 条「方法 + 路径前缀」规则全覆盖，`ACCESS_MODE=token` 时还需本地令牌。未授权请求在路由前被拒绝，不产生业务库写入；审计写入 `access_audit` 表（不含令牌原文）。
 - **只读预检**：`GET /api/publish/preflight` 回答「现在为什么不能对外真实发布」，
   沙盒模式下明确写出「不会连接真实站点」。
 - **账号身份**：`account_id`（内部键）/ `platform_user_id`（平台 ID）/ `source_url`（来源，不当 ID 用）
@@ -318,11 +318,86 @@ API 文档在 <http://127.0.0.1:8765/docs>。
 当前版本是 `engagement-rules-baseline-v2.0`，用于冷启动阶段的同队列排序和
 内容版本比较，并不是已经用自有账号数据训练、校准的正式效果模型。
 
-- 所有预测同时展示排序分、基线预估区间、置信度和「规则基线·未校准」提示；
+- 选题卡与内容工厂的预测会同时展示排序分、基线预估区间、置信度和「未校准规则基线」提示；
+  采集列表只展示排序分与基线预估，不展示区间与置信度，避免把冷启动基线当成效果预测；
 - 没有曝光分母时，系统不会把互动数量当作真实互动率标签；
 - 无法测量的视觉、视频、音频特征写入 `null`，不会用默认分数填充；
 - 刷量、抽奖、敌意和夸大承诺进入独立风险字段，不从四个指标统一减分；
 - 累积同平台、同形态、同账号阶段的真实数据后，可保留现有 API 和页面，
   仅替换预测服务。
 
+## 已知限制与运维前置
 
+本节只写已经过代码核验的能力；未实现的明确写「未实现」，不写成「已支持」。
+
+### AI 生成内容合规（不写入标识）
+
+- 本产品不写入 AI 生成内容标识（可见角标 / 文件元数据 / sidecar 均不生成）。若发布目标平台对 AI 生成内容有标识要求，请由发布者自行完成并承担合规责任。
+
+### Cookie 与密钥存储
+
+- API Key 与发布账号 Cookie 落盘前都走 Windows DPAPI；DPAPI 不可用时写入直接失败（fail-closed），不会退回明文，也不会用可逆编码冒充加密。DPAPI 密文绑定当前 Windows 用户与本机：**换机或换用户后无法解密，需要重新填写 API Key、重新登录发布账号**。非 Windows 平台没有等价的本机密钥，当前实现一律 fail-closed（加密/解密都拒绝），不支持在 macOS/Linux 上保存凭据。
+- **历史遗留**：升级前写入的 `data/publish_accounts/*/cookies.json`（3 个）与
+  `data/publish_sessions/*/account_cookies.json`（8 个）仍是明文，共 11 个文件，需要迁移。
+- 迁移步骤（停服后执行；脚本只打印文件名，不打印 Cookie 值）：
+
+```powershell
+python scripts\encrypt_stored_cookies.py --dry-run   # 先看清单
+python scripts\encrypt_stored_cookies.py --apply     # 停服后执行
+```
+
+- 可验证方式：`pytest -q tests/test_cookie_at_rest.py`。
+
+### 采集结果状态
+
+- 状态：`completed`（有结果，算成功）/ `empty`（0 条，带原因，不算成功）/ `partial_success`
+  （部分成功）/ `failed_*` / `paused_*` / `cancelled`；`empty` 已加入终态集合。
+- **0 条不再显示「采集完成」**：界面显示「无结果」并给出原因与下一步（放宽条件重试 /
+  检查登录状态）。
+- 已知差异：热点趋势脚本 0 条仍按 `partial_success` 记录（`app/services/trends.py:1639-1647`），
+  与信号采集的 `empty` 口径不同，R3 之后统一。
+- 可验证方式：`pytest -q tests/test_signal_collection.py`。
+
+### 24h / 72h / 7d 复盘
+
+- 发布成功只会生成 24/72/168 三条 `pending` 回收任务；**回收是半自动的**：调度每天 10:00 只把到期的 `pending` 标成 `overdue`；执行器默认 `off`，必须由人在发布中心点「立即回填」或调 `POST /api/publish/recovery/{sid}/{window}/attempt` 才会真正尝试；`live` 模式还需要本机创作者登录态 + 真实抓取通道，缺任一项会 fail-closed（424 / 503），不写 0、不标成功。
+- 完成路径有两条：①执行器 `live` 成功写入（`metrics_source='executor'`、`source_tier='A'`、`resolved_by='executor'`）；②人工在「结果录入」提交快照（`resolved_by='manual'`）。两者都会写 `status='done'`；`attempts` 只由执行器尝试递增（`dry_run` 也计数），`last_error` 由执行器失败写入、成功清空。
+- 可验证方式：`pytest -q tests/test_recovery_executor.py tests/test_recovery_routes.py`。
+
+### 发布时浏览器启动失败（`launch_browser`）
+
+- 拉起浏览器会重试（默认 2 次，间隔 1.5s）；仍失败则把会话置为
+  `failed` + `error_stage=launch_browser` + `failure_code=browser_launch_failed`，
+  文案明确「本次未发布任何内容，可直接重试」。**不会**写成 `result_unknown`，
+  也**不会**自动重试整单发布。
+- 诊断证据留两份：会话目录的 `launch_error.txt`，以及
+  `data/logs/launch_errors/<session_id>-launch_error.txt`（会话目录会被清理，
+  这份可以直接发给维护者）。两处内容一致，落盘前统一脱敏、截断 8000 字。
+- **已知未根除**：在「接近全量」的串行测试上下文里，Chromium 会先打印
+  `<launched> pid=...` 再崩溃退出，浏览器日志只有
+  `ANOMALY: meaningless REX prefix used`（用户态 hook / 安全软件注入的特征），
+  两次尝试都会失败。已用实验排除「profile 被并发占用」与「陈旧
+  `SingletonLock`」两个假设，因此不做删锁或改 profile 的破坏性动作。
+  遇到时的处理顺序：①看 `launch_errors/` 里的 Browser logs；②把 Chromium /
+  `chrome.exe` 加入本机安全软件白名单后重试；③仍失败请附该文件报障。
+- 可验证方式：`pytest -q tests/test_publish_launch_retry.py`。
+
+### 访问控制
+
+- 只监听回环；Host 白名单之外的请求返回 421；写方法再做 Origin / `Sec-Fetch-Site` 校验，
+  跨源写请求 403（`app/services/local_guard.py`）。
+- 敏感写路由由 `app/services/access_control.py` 的 `SENSITIVE_RULES` 覆盖，当前 **33 条**
+  「方法 + 路径前缀」规则；新增子路由按前缀自动继承，避免再次漏配。
+- 可验证方式：`pytest -q tests/test_local_guard.py tests/test_access_control_coverage.py`。
+
+### CI
+
+- `.github/workflows/tests.yml` 已配置 `windows-latest` + Python 3.12 + Node 20 +
+  `node --check` + `pytest --ignore=tests/ui` + `scripts/eval_rag.py`。
+- **尚未在本仓库实跑过**（无 Actions 运行记录），因此任何文档都不得写「CI 已通过」。
+
+### 其他未实现 / 进行中
+
+- 独立 MCP server（只读 CLI 已有，MCP 未做）；
+- `app/main.py` 已拆到 `app/routes/`（10 个模块，main.py 604 行）；`app.js` 拆分与向量索引仍未做；
+- 分析成功率 ≥95% 的自动化度量（只有逐张 warning 与人工验收记录，没有统计看板）。

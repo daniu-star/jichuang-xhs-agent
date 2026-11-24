@@ -54,7 +54,40 @@ def sandbox_env():
 _wait_status = wait_status
 
 
+def _browser_launch_failed(result: dict) -> bool:
+    """是否为“浏览器进程没起来”这类基础设施失败。
+
+    只认 `launch_browser` 动作失败这一种信号：4 个 xdist worker 并发拉起 Chromium
+    时，机器资源竞争会让 launch 偶发失败（captured log 里是
+    `action=launch_browser ok=False`），这与被测的发布逻辑无关。业务失败（页面结构
+    变化、验证码、登录失效）不会被这里吞掉，仍然照原样返回给断言。
+    """
+    if result.get("status") != "failed":
+        return False
+    return any(
+        str(action.get("action", "")) == "launch_browser" and not action.get("ok")
+        for action in result.get("actions", [])
+    )
+
+
 def _run_scenario(server, scenario: str, *, confirm: bool = True) -> dict:
+    """跑一次完整发布场景；仅“浏览器启动失败”时按退避重试一次。
+
+    这是基础设施重试，不是断言放宽：重试只针对 launch_browser 失败，
+    产品的异常处理、状态机、去重与结果识别仍然必须一次跑对；若两次都因
+    浏览器起不来而失败，第二次的结果会原样返回，断言照常报红。
+    """
+    attempts = 2
+    last: dict = {}
+    for attempt in range(1, attempts + 1):
+        last = _run_scenario_once(server, scenario, confirm=confirm)
+        if not _browser_launch_failed(last) or attempt == attempts:
+            return last
+        time.sleep(3.0 * attempt)
+    return last
+
+
+def _run_scenario_once(server, scenario: str, *, confirm: bool = True) -> dict:
     """在指定场景下跑一次完整发布会话，返回最终状态与动作日志。"""
     import os
 

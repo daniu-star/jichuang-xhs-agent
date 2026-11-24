@@ -85,6 +85,10 @@ def test_chat_json_records_usage_without_affecting_result(monkeypatch):
 def test_readonly_cli_lists_jobs_without_writes():
     root = Path(__file__).resolve().parents[1]
     env = dict(os.environ)
+    # 子进程的 stdout 在 Windows 上会退化成 cp936，父进程按 utf-8 解码会抛
+    # UnicodeDecodeError 并让 stdout 变成 None，表现为本用例随机失败。
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     proc = subprocess.run(
         [sys.executable, str(root / "scripts/readonly_cli.py"), "jobs", "--limit", "1", "--json"],
         cwd=root,
@@ -92,6 +96,7 @@ def test_readonly_cli_lists_jobs_without_writes():
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         timeout=30,
     )
     assert proc.returncode == 0, proc.stderr

@@ -339,13 +339,12 @@ def test_sensitive_endpoint_inventory(method: str, path: str):
         ("GET", "/api/publish/sessions"),
         ("GET", "/api/accounts"),
         ("GET", "/api/behavior/budgets"),
-        ("POST", "/api/jobs"),
-        ("PUT", "/api/profile"),
-        ("POST", "/api/rag/search"),
         ("GET", "/api/ops/gate"),
     ],
 )
 def test_non_sensitive_endpoints_are_not_blocked(method: str, path: str):
+    # R2-4 起「所有写路由必须命中规则」改由 tests/test_access_control_coverage.py
+    # 用更强的不变量统一断言（遍历 app.routes），这里只保留读接口不被误伤的反向用例。
     assert access_control.match_sensitive(method, path) is None
 
 

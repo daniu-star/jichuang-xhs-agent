@@ -221,3 +221,48 @@ def test_manual_evidence_creates_its_own_record(local_client):
     assert runs[0]["is_manual"] is True
     feed = local_client.get(f"/api/signals?run_id={run_id}").json()
     assert [item["title"] for item in feed] == ["手动证据"]
+
+
+def test_empty_result_is_not_completed(local_client, monkeypatch):
+    """0 条结果不能算「采集完成」：状态必须是 empty，并给出可执行原因。"""
+    from app.connectors.spider_xhs import spider_xhs
+
+    monkeypatch.setattr(spider_xhs, "search", lambda keyword, limit=10, sort=0: [])
+    response = local_client.post(
+        "/api/xhs/collect", json={"keyword": "空结果口径", "limit": 5}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    run = body["run"]
+    assert run["status"] == "empty"
+    assert run["collected_count"] == 0
+    assert run["new_count"] == 0
+    assert body["items"] == []
+    # 原因要能直接指导用户下一步，而不是空字符串或「成功」。
+    assert "没有取回任何内容" in run["error"]
+    assert body["status"] == "empty"
+    assert body["reason"] == run["error"]
+
+    # 记录列表里透出的也是 empty（UI/轮询依赖同一口径）。
+    runs = local_client.get("/api/collection/runs").json()["items"]
+    stored = {item["id"]: item for item in runs}[run["id"]]
+    assert stored["status"] == "empty"
+    assert stored["error"] == run["error"]
+
+    # 有结果时仍然是 completed，empty 逻辑不能误伤正常采集。
+    monkeypatch.setattr(
+        spider_xhs,
+        "search",
+        lambda keyword, limit=10, sort=0: [_note("empty-contract-1", "有结果")],
+    )
+    response = local_client.post(
+        "/api/xhs/collect", json={"keyword": "有结果口径", "limit": 5}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["run"]["status"] == "completed"
+    assert body["run"]["collected_count"] == 1
+    assert body["run"]["error"] == ""
+    assert body["status"] == "completed"
+    assert body["reason"] == ""
+    assert [item["source_id"] for item in body["items"]] == ["empty-contract-1"]

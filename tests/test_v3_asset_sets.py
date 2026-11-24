@@ -10,7 +10,7 @@ from PIL import Image
 
 from app.config import settings
 from app.db import connect
-from app.services import agent, asset_sets, ai_label
+from app.services import agent, asset_sets
 from app.db import utc_now
 
 
@@ -64,7 +64,9 @@ def test_legacy_backfill_uses_natural_order_and_selects_all(client):
     assert names == ["gen-01-1.png", "gen-01-2.png", "gen-01-10.png"]
     assert body["summary"]["selected_count"] == 3
     assert body["summary"]["cover_asset_id"] == body["items"][0]["id"]
-    assert body["summary"]["has_unlabeled"] is True
+    # R10-16：AI 标识能力已移除，摘要与素材项不得再对外暴露"未标识"暗示。
+    assert "has_unlabeled" not in body["summary"]
+    assert all("has_ai_label" not in item for item in body["items"])
 
 
 def test_selection_cover_and_package_only_include_selected(client):
@@ -92,9 +94,9 @@ def test_selection_cover_and_package_only_include_selected(client):
         assert not any("b.png" in name for name in names)
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
         assert [item["is_cover"] for item in manifest["assets"]] == [True, False]
-        assert "AI" in manifest["ai_disclosure"]
-        assert "AI" in archive.read("发布文案.txt").decode("utf-8")
-        assert "AI 标识" in archive.read("发布说明.txt").decode("utf-8")
+        # R10：产品已决策不写 AI 标识/声明，文案里出现 AI 字样即为契约回退。
+        assert "AI" not in archive.read("发布文案.txt").decode("utf-8")
+        assert "AI" not in archive.read("发布说明.txt").decode("utf-8")
 
 
 def test_reorder_puts_cover_first_then_requested_order(client):
@@ -131,7 +133,7 @@ def test_delete_cover_falls_back_and_cleanup_removes_unselected(client):
     assert not (settings.assets_dir / str(job["id"]) / "3.png").exists()
 
 
-def test_generated_set_replaces_selection_and_ai_label_is_idempotent(client):
+def test_generated_set_replaces_selection(client):
     job = _make_job()
     _add_files(job["id"], ["old.png", "gen-new-1.png", "gen-new-2.png"])
     assets = _by_name(asset_sets.list_assets(job["id"]))
@@ -143,23 +145,3 @@ def test_generated_set_replaces_selection_and_ai_label_is_idempotent(client):
     assert asset_sets.summary(job["id"])["selected_count"] == 2
     assert asset_sets.summary(job["id"])["cover_url"].endswith("gen-new-1.png")
 
-    labelled = client.post(f"/api/jobs/{job['id']}/assets/apply-ai-labels")
-    assert labelled.status_code == 200, labelled.text
-    assert labelled.json()["count"] == 3
-    assert all(item["has_ai_label"] for item in labelled.json()["items"])
-
-    again = client.post(f"/api/jobs/{job['id']}/assets/apply-ai-labels")
-    assert again.status_code == 200
-    assert again.json()["count"] == 0
-
-
-def test_ai_label_writes_visible_metadata_and_sidecar(tmp_path):
-    target = tmp_path / "sample.png"
-    Image.new("RGB", (320, 400), (120, 100, 90)).save(target)
-
-    assert ai_label.apply_visible_and_metadata(target) is True
-    with Image.open(target) as image:
-        assert image.info.get("AIGC") == "AI-generated"
-        assert image.info.get("Software") == "即创 AI"
-    assert (tmp_path / "sample.png.ai.json").exists()
-    assert ai_label.apply_visible_and_metadata(target) is True

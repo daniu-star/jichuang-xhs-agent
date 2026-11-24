@@ -44,12 +44,19 @@ def stub_runners(monkeypatch):
 
 
 def test_jobs_cover_the_three_daily_actions():
-    assert [job.key for job in scheduler.JOBS] == [
-        "trend_collect",
-        "account_refresh",
-        "daily_report",
-    ]
-    assert [job.at for job in scheduler.JOBS] == ["08:30", "09:00", "23:30"]
+    """三个核心每日动作都必须有调度项；辅助任务（如发布恢复扫描）可有，但不影响覆盖关系。
+
+    不再断言"恰好 3 个 key / 3 个时间点"：那是把实现细节写死，
+    新增第 4 个任务时必然报红（R3 加 publish_recovery_scan 时正是这样）。
+    """
+    jobs = scheduler.JOBS
+    keys = [job.key for job in jobs]
+    for required in ("trend_collect", "account_refresh", "daily_report"):
+        assert required in keys, f"缺少每日动作 {required} 对应的调度任务"
+    assert len(keys) == len(set(keys)), "调度任务的 key 必须唯一"
+    for job in jobs:
+        hours, minutes = job.at.split(":")
+        assert 0 <= int(hours) <= 23 and 0 <= int(minutes) <= 59
 
 
 def test_nothing_is_due_before_the_scheduled_time():
@@ -64,7 +71,9 @@ def test_collect_is_due_at_its_time():
 
 def test_all_jobs_due_late_in_the_day():
     due = scheduler.due_jobs(datetime(2026, 11, 3, 23, 45), {"jobs": {}})
-    assert [job.key for job in due] == ["trend_collect", "account_refresh", "daily_report"]
+    # 期望从 scheduler.JOBS 派生：以后再加定时任务不会又红一次。
+    # （23:45 已过全部任务的计划时间，且当天都还没跑过，所以应当全部到期。）
+    assert [job.key for job in due] == [job.key for job in scheduler.JOBS]
 
 
 def test_finished_job_is_not_repeated_same_day():
@@ -117,23 +126,18 @@ def test_runner_error_does_not_block_other_jobs(monkeypatch, tmp_path):
     def boom():
         raise RuntimeError("采集通道不可用")
 
-    monkeypatch.setattr(
-        scheduler,
-        "RUNNERS",
-        {
-            "trend_collect": boom,
-            "account_refresh": lambda: {"ok": True},
-            "daily_report": lambda: {"ok": True},
-        },
-    )
+    # 运行器按 job.key 从 scheduler.JOBS 派生，只覆盖需要注入行为的那个任务：
+    # 写死 3 键子集会让新增的第 4 个任务抛 KeyError（R3 加 publish_recovery_scan 时踩过）。
+    runners = {job.key: (lambda: {"ok": True}) for job in scheduler.JOBS}
+    runners["trend_collect"] = boom
+    monkeypatch.setattr(scheduler, "RUNNERS", runners)
     executed = scheduler.run_due(datetime(2026, 11, 3, 23, 45))
     statuses = {item["key"]: item["status"] for item in executed}
-    assert statuses == {
-        "trend_collect": "error",
-        "account_refresh": "ok",
-        "daily_report": "ok",
-    }
-    assert "采集通道不可用" in executed[0]["detail"]["error"]
+    expected = {job.key: "ok" for job in scheduler.JOBS}
+    expected["trend_collect"] = "error"
+    assert statuses == expected
+    trend_item = next(item for item in executed if item["key"] == "trend_collect")
+    assert "采集通道不可用" in trend_item["detail"]["error"]
 
 
 def test_skipped_runner_is_recorded_as_skipped(monkeypatch):
@@ -181,14 +185,13 @@ def test_schedule_overview_reports_due_and_last_run(stub_runners):
     overview = scheduler.schedule_overview(datetime(2026, 11, 3, 9, 40))
     assert overview["enabled"] is False  # conftest 在测试环境关闭调度线程
     assert [job["key"] for job in overview["jobs"]] == [
-        "trend_collect",
-        "account_refresh",
-        "daily_report",
+        job.key for job in scheduler.JOBS
     ]
     trend = next(job for job in overview["jobs"] if job["key"] == "trend_collect")
     assert trend["last"]["status"] == "ok"
     assert trend["due_now"] is False
-    assert overview["jobs"][2]["due_now"] is False
+    daily = next(job for job in overview["jobs"] if job["key"] == "daily_report")
+    assert daily["due_now"] is False
 
 
 def test_state_file_survives_corruption():
@@ -208,7 +211,7 @@ def test_scheduler_thread_starts_and_stops():
 
 def test_schedule_api_exposes_jobs(client):
     body = client.get("/api/ops/schedule").json()
-    assert [job["key"] for job in body["jobs"]] == ["trend_collect", "account_refresh", "daily_report"]
+    assert [job["key"] for job in body["jobs"]] == [job.key for job in scheduler.JOBS]
     assert body["tick_seconds"] >= 5
 
 

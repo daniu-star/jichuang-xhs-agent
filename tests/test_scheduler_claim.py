@@ -215,19 +215,17 @@ def test_runner_error_is_persisted_and_other_jobs_continue(monkeypatch):
         monkeypatch,
         {
             "trend_collect": boom,
-            "account_refresh": lambda: {"ok": True},
-            "daily_report": lambda: {"ok": True},
         },
     )
     moment = datetime(2020, 3, 2, 23, 45)
     executed = scheduler.run_due(moment, worker_id="worker-err")
     statuses = {item["key"]: item["status"] for item in executed}
-    assert statuses == {
-        "trend_collect": "error",
-        "account_refresh": "ok",
-        "daily_report": "ok",
-    }
-    assert "采集通道不可用" in executed[0]["detail"]["error"]
+    # 期望从 scheduler.JOBS 派生：新增定时任务时不需要再改这张表
+    expected = {job.key: "ok" for job in scheduler.JOBS}
+    expected["trend_collect"] = "error"
+    assert statuses == expected
+    trend_item = next(item for item in executed if item["key"] == "trend_collect")
+    assert "采集通道不可用" in trend_item["detail"]["error"]
 
     row = _row("trend_collect", "2020-03-02")
     assert row is not None
@@ -319,9 +317,7 @@ def test_schedule_overview_reports_last_run_and_next_run(monkeypatch):
     assert overview["enabled"] is False  # conftest 在测试环境关闭调度线程
     assert overview["storage"] == "sqlite:scheduled_jobs"
     assert [job["key"] for job in overview["jobs"]] == [
-        "trend_collect",
-        "account_refresh",
-        "daily_report",
+        job.key for job in scheduler.JOBS
     ]
     trend = overview["jobs"][0]
     assert trend["last"]["status"] == "ok"
@@ -331,8 +327,9 @@ def test_schedule_overview_reports_last_run_and_next_run(monkeypatch):
     assert trend["due_now"] is False
     assert trend["next_run_at"].startswith("2020-04-02T08:30")
     # 23:30 的日报当天还没到点，下一次执行时间是当天
-    assert overview["jobs"][2]["due_now"] is False
-    assert overview["jobs"][2]["next_run_at"].startswith("2020-04-01T23:30")
+    daily = next(job for job in overview["jobs"] if job["key"] == "daily_report")
+    assert daily["due_now"] is False
+    assert daily["next_run_at"].startswith("2020-04-01T23:30")
     assert overview["recoverable"]["pending"] == 0
 
 
@@ -371,7 +368,7 @@ def test_schedule_overview_shows_expired_lease():
     overview = scheduler.schedule_overview(t0 + timedelta(seconds=61))
     assert overview["recoverable"]["pending"] == 1
     assert overview["recoverable"]["items"][0]["run_id"] == claimed["run_id"]
-    daily = overview["jobs"][2]
+    daily = next(job for job in overview["jobs"] if job["key"] == job_key)
     assert daily["lease_expired"] is True
     assert daily["running"] is False
     assert daily["last"]["state"] == scheduler.STATUS_CLAIMED
@@ -386,7 +383,7 @@ def test_schedule_overview_marks_running_job_as_not_due():
     claimed = scheduler.claim(job_key, day, "worker-live", lease_seconds=600, now=t0)
     assert claimed is not None
     overview = scheduler.schedule_overview(t0 + timedelta(seconds=60))
-    daily = overview["jobs"][2]
+    daily = next(job for job in overview["jobs"] if job["key"] == job_key)
     assert daily["running"] is True
     assert daily["due_now"] is False
     assert daily["lease_expired"] is False

@@ -196,11 +196,15 @@ def test_cover_selection_keeps_more_than_ten_items():
 
 def test_image_generation_route_uses_visual_learning(monkeypatch):
     from app import main as main_module
+    from app.routes import common as routes_common
 
     captured = {}
 
+    # main.py 已把路由拆到 app/routes/*，路由用的是 app.routes.common 命名空间里的
+    # get_job（`_owned_job` 直接引用它），因此必须打在 common 上；打 main_module 不再生效，
+    # 会退化成"依赖前一个用例留下 job 1"的隐式顺序依赖（并行/乱序时 404）。
     monkeypatch.setattr(
-        main_module,
+        routes_common,
         "get_job",
         lambda job_id, *args, **kwargs: {
             "id": job_id,

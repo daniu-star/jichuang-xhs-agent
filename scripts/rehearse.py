@@ -30,6 +30,14 @@ def _prepare_env(base_url: str, data_dir: Path) -> str:
     os.environ["JICHUANG_DATA_DIR"] = str(data_dir)
     os.environ["XHS_PUBLISH_BASE_URL"] = base_url
     os.environ["PLAYWRIGHT_HEADLESS"] = "true"
+    # 与 tests/conftest.py 同口径：仓库 .env 里的 ENABLE_XHS_PUBLISH=false 与
+    # XHS_GRAY_MODE=readonly 是「本机运行策略」，不是演练环境该有的状态。
+    # 不在这里显式覆盖，文档里的 `python scripts/rehearse.py --times 10` 会在
+    # 闸门处全部被拦（发布通道被关闭）或直接抛「只读灰度期间只能演练」。
+    # load_dotenv 不覆盖已存在的环境变量，所以这三行必须在导入 app.config 之前生效。
+    os.environ.setdefault("ENABLE_XHS_PUBLISH", "true")
+    os.environ.setdefault("JICHUANG_ALLOW_AUTO_PUBLISH", "true")
+    os.environ["XHS_GRAY_MODE"] = ""
     if executable:
         os.environ["PLAYWRIGHT_CHROMIUM_EXECUTABLE"] = executable
     return executable

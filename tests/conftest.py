@@ -14,8 +14,27 @@ import time
 
 import pytest
 
-_TEST_DATA_DIR = tempfile.mkdtemp(prefix="jichuang-test-data-")
+# 并行跑（pytest-xdist）时每个 worker 必须有自己的数据目录：
+# 「当前运营者账号」是数据目录里 workspace.json 的全局状态（owner_accounts.
+# current_account_id），发布/复盘等表也有窗口内全局聚合断言；多个 worker 共享
+# 同一个目录时，一个用例切换账号的瞬间会让另一个 worker 的 POST /api/jobs
+# 以「该选题不属于当前运营者账号」404（R10 并行全量 2 红即此因）。
+# xdist 在 worker 进程启动时即注入 PYTEST_XDIST_WORKER，早于 conftest 导入，
+# 所以这里可以据此分目录；串行跑该变量为空，行为与之前完全一致。
+_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
+_TEST_DATA_DIR = tempfile.mkdtemp(
+    prefix=f"jichuang-test-data-{_XDIST_WORKER}-" if _XDIST_WORKER else "jichuang-test-data-"
+)
 os.environ["JICHUANG_DATA_DIR"] = _TEST_DATA_DIR
+# 凭证文件同样必须隔离：.env 里的 XHS_COOKIE_FILE 指向用户真实小红书 Cookie 文件，
+# 只隔离 JICHUANG_DATA_DIR 不够——读取会读到真实凭证，save_cookie() 还会改写它。
+# 这里把文件路径指到临时目录，并摘掉优先级更高的直连 Cookie 环境变量。
+_TEST_COOKIE_FILE = os.path.join(_TEST_DATA_DIR, "xhs_cookies.txt")
+os.environ["XHS_COOKIE_FILE"] = _TEST_COOKIE_FILE
+os.environ["WEB_MODEL_COOKIE_FILE"] = os.path.join(
+    _TEST_DATA_DIR, "web_model_cookies.txt"
+)
+os.environ.pop("XHS_COOKIES", None)
 # 定时任务会在服务启动时拉起后台线程；测试里由专门用例显式驱动，避免真实时钟触发采集
 os.environ["ENABLE_SCHEDULER"] = "false"
 # 回归测试不访问真实小红书详情接口；需要验证补全链路的用例显式 monkeypatch。
@@ -111,6 +130,27 @@ def _initialise_database(test_data_dir) -> None:
     from app.db import init_db
 
     init_db()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_content_calendar():
+    """每个用例前后清空日历表。
+
+    日历用例会写死历史时间点（如 ``2026-11-19T16:30Z``），残留行一旦早于当前时间
+    就会被 ``/api/calendar/due`` 判为逾期，污染后续用例的全局空断言。所有条目共享
+    同一个临时库，单表 DELETE 的成本可以忽略。
+    """
+    from app.db import connect
+
+    def _clear() -> None:
+        with connect() as conn:
+            conn.execute("DELETE FROM content_calendar")
+
+    _clear()
+    try:
+        yield
+    finally:
+        _clear()
 
 
 @pytest.fixture(scope="session")

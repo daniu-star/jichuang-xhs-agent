@@ -18,11 +18,20 @@ from app.services import agent, content_gate, publishing
 from sandbox import sandbox_publish, wait_status
 
 TERMINAL = set(content_gate.FINISHED_SESSION_STATUSES)
-PNG = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06"
-    b"\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00"
-    b"\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+
+
+def _png_bytes(side: int = 96) -> bytes:
+    """造一张真实尺寸的 PNG（96×96，更接近真实素材，也便于按像素做内容校验）。"""
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (side, side), (238, 238, 238)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+PNG = _png_bytes()
 
 
 def _make_job(title: str, body: str, *, mode: str = "text_image") -> dict:

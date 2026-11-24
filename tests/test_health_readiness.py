@@ -9,9 +9,9 @@ from __future__ import annotations
 import dataclasses
 from datetime import datetime
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
 from app.config import settings
 from app.db import SCHEMA_VERSION
 from app.routers.health import router as health_router
@@ -136,6 +136,8 @@ def test_health_keeps_legacy_fields_and_adds_new_ones():
         "spider",
         "publisher",
         "ops_gate",
+        # R3：本机防护策略作为第 7 个组件暴露，degraded 时进 blocking_reasons
+        "local_guard",
     }
     assert len(payload["correlation_id"]) == 32
 
@@ -417,3 +419,38 @@ def test_health_probes_use_isolated_temporary_data_dir(test_data_dir):
     assert settings.app_db != settings.root / "data" / "jichuang.db"
     payload = health.health_snapshot()
     assert payload["components"]["database"]["reason"]
+
+
+def test_health_exposes_credential_source_from_env(monkeypatch):
+    """R4-09：环境变量优先会绕开 DPAPI，必须在健康检查里可见。"""
+    monkeypatch.setenv("XHS_COOKIES", "a1=probe; web_session=probe")
+
+    payload = health.health_snapshot()
+
+    assert payload["credential_source"] == "env_unencrypted"
+    assert payload["credentials"]["source"] == "env_unencrypted"
+    assert "环境变量" in payload["credentials"]["warning"]
+    assert payload["components"]["spider"]["credential_source"] == "env_unencrypted"
+    assert "未加密" in payload["components"]["spider"]["reason"]
+
+
+def test_health_exposes_credential_source_from_dpapi_file(monkeypatch, tmp_path):
+    """文件路径下应显示 dpapi，证明凭证没有走环境变量。"""
+    from app.services import secret_store
+
+    if not secret_store.protection_available():
+        pytest.skip("非 Windows 平台没有 DPAPI，该用例不适用")
+
+    path = tmp_path / "xhs_cookies.txt"
+    path.write_text(secret_store.protect("a1=probe; web_session=probe"), encoding="utf-8")
+    monkeypatch.delenv("XHS_COOKIES", raising=False)
+    original = settings.xhs_cookie_file
+    object.__setattr__(settings, "xhs_cookie_file", str(path))
+    try:
+        payload = health.health_snapshot()
+    finally:
+        object.__setattr__(settings, "xhs_cookie_file", original)
+
+    assert payload["credential_source"] == "dpapi"
+    assert payload["credentials"]["encryption_available"] is True
+    assert "warning" not in payload["credentials"]

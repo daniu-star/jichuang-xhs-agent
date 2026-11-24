@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 
 import pytest
@@ -345,12 +346,20 @@ def test_sandbox_publish_stops_for_confirmation_then_publishes(sandbox_env):
     assert ready["can_confirm"] is True
     assert Path(settings.publish_sessions_dir / session_id / "payload.json").exists()
 
-    # 未携带一次性口令时不会触发点击
-    with TestClient(app) as client:
+    # 未携带一次性口令时不会触发点击。
+    # 这里刻意不用 `with TestClient(app)`：进入/退出上下文会跑一遍应用 lifespan，
+    # 而 R3 的发布 worker 恢复逻辑把「服务关闭」当成取消在途会话的信号
+    # （captured log: `[recovery] reason=shutdown ...`、`关闭时强制终止发布 worker 1 个`），
+    # 于是"校验 422"这个动作本身会把同一条在途发布会话置为 cancelled。
+    # 用不带 lifespan 的客户端只发这一个校验请求：断言不变，也不干扰会话生命周期。
+    client = TestClient(app)
+    try:
         bad = client.post(
             f"/api/publish/sessions/{session_id}/confirm", json={"confirmation": "nope"}
         )
         assert bad.status_code == 422
+    finally:
+        client.close()
 
     command_path = settings.publish_sessions_dir / session_id / "command.json"
     command_path.write_text(
@@ -483,14 +492,45 @@ def test_list_sessions_by_status():
 
 
 def test_experiment_report_uses_known_denominators():
-    report = publishing.experiment_report(days=1)
-    assert report["session_total"] >= 1
-    assert report["active_experiment"]["posts_per_day"] in (0, 1, 2)
-    assert "分母" in report["denominator_note"]
-    for key in ("review_pass_rate", "publish_success_rate", "unknown_result_rate",
-                "duplicate_publish_rate", "account_anomaly_rate"):
-        assert key in report
-    assert report["duplicate_publish_count"] == 0
+    # 关键点：本用例自己造数据，不依赖"前一个用例已经写过会话"。
+    # 报表是全局聚合（窗口内全部 publish_sessions），并行/乱序下同 worker 的其它用例
+    # 会往同一个库里写会话，所以既有 `session_total >= 1` 也不能默认成立。
+    baseline = publishing.experiment_report(days=1)
+
+    job = _make_job("实验报表重复口径", "同一篇内容发布两次用于验证重复计数的正文。")
+    digest = uuid.uuid4().hex
+    ids = [f"dup-demo-{digest}-{index}" for index in range(2)]
+    with connect() as conn:
+        for session_id in ids:
+            conn.execute(
+                """
+                INSERT INTO publish_sessions
+                (id, content_job_id, status, image_paths, message, content_hash,
+                 created_at, updated_at)
+                VALUES (?, ?, 'published', '[]', '重复口径用例', ?, ?, ?)
+                """,
+                (session_id, job["id"], digest, utc_now(), utc_now()),
+            )
+
+    try:
+        report = publishing.experiment_report(days=1)
+        assert report["session_total"] >= baseline["session_total"] + 2
+        assert report["active_experiment"]["posts_per_day"] in (0, 1, 2)
+        assert "分母" in report["denominator_note"]
+        for key in ("review_pass_rate", "publish_success_rate", "unknown_result_rate",
+                    "duplicate_publish_rate", "account_anomaly_rate"):
+            assert key in report
+        # 重复发布数口径：窗口内 content_hash 相同的会话数 - 1。
+        # 用增量断言：只关心"我们造的这两条"带来的 +1，不受库里已有重复影响。
+        assert report["duplicate_publish_count"] == baseline["duplicate_publish_count"] + 1
+    finally:
+        # 实验报表与稳定性快照都是"窗口内全局聚合"：残留的重复会话会让后面的
+        # test_stage5 用例把 duplicate_publish_count 判成"恶化"（degraded），
+        # 复用同一个 session 级库时必须在本用例结束前删掉自己造的数据。
+        with connect() as conn:
+            conn.execute(
+                "DELETE FROM publish_sessions WHERE id IN (?, ?)", tuple(ids)
+            )
 
 
 # --- 4.6.12 十次演练证据（由 scripts/rehearse.py 生成） ------------------

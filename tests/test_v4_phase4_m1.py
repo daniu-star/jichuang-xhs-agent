@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.db import connect, schema_version, utc_now
+from app.db import SCHEMA_VERSION, connect, schema_version, utc_now
 from app.services import asset_sets, content_calendar, note_metrics, note_review, owner_accounts, preflight, usage_events
 
 
@@ -34,7 +34,7 @@ def _make_job(*, account_id: str = "default", title: str = "测试标题", hook:
     return int(job_id)
 
 
-def _add_asset(job_id: int, *, ai: bool = True, cover: bool = True) -> int:
+def _add_asset(job_id: int, *, cover: bool = True) -> int:
     now = utc_now()
     set_id = f"set-test-{job_id}"
     with connect() as conn:
@@ -50,13 +50,12 @@ def _add_asset(job_id: int, *, ai: bool = True, cover: bool = True) -> int:
                 """
                 INSERT INTO content_assets
                     (job_id, set_id, filename, position, role, is_cover, selected,
-                     size, width, height, model, prompt_hash, has_ai_label,
+                     size, width, height, model, prompt_hash,
                      created_at, updated_at)
                 VALUES (?, ?, ?, 0, 'cover', ?, 1, 10, 1024, 1536,
-                        'openai/gpt-image-2.5-sunburst', 'hash', ?, ?, ?)
+                        'openai/gpt-image-2.5-sunburst', 'hash', ?, ?)
                 """,
-                (job_id, set_id, f"test-{job_id}.png", 1 if cover else 0,
-                 1 if ai else 0, now, now),
+                (job_id, set_id, f"test-{job_id}.png", 1 if cover else 0, now, now),
             ).lastrowid
         )
 
@@ -79,7 +78,8 @@ def _add_session(job_id: int, *, session_id: str = "sess-m1", account_id: str = 
 
 def test_schema_27_migrates_calendar_metrics_and_usage():
     version = schema_version()
-    assert version["current"] == 27
+    # 契约随版本扩展：断言当前库等于代码目标版本，而不是把某个历史版本号写死。
+    assert version["current"] == SCHEMA_VERSION
     with connect() as conn:
         tables = {
             row["name"]
@@ -98,34 +98,42 @@ def test_calendar_lifecycle_and_account_isolation():
     job_id = _make_job()
     planned = "2026-11-20T10:00:00+08:00"
     item = content_calendar.create(job_id, planned_at=planned, note="先做封面")
-    assert item["status"] == "idea"
-    assert item["job_id"] == job_id
-    with pytest.raises(ValueError, match="一条内容只安排一个计划位"):
-        content_calendar.create(job_id, planned_at=planned)
+    other = None
+    other_item = None
+    try:
+        assert item["status"] == "idea"
+        assert item["job_id"] == job_id
+        with pytest.raises(ValueError, match="一条内容只安排一个计划位"):
+            content_calendar.create(job_id, planned_at=planned)
 
-    with pytest.raises(ValueError, match="不允许"):
-        content_calendar.update(item["id"], status="published")
-    item = content_calendar.update(item["id"], status="draft")
-    assert item["status"] == "draft"
-    with pytest.raises(ValueError, match="不允许"):
-        content_calendar.update(item["id"], status="ready")
-    item = content_calendar.update(item["id"], planned_at="2026-11-21T10:00:00+08:00")
-    assert item["planned_at"].startswith("2026-11-21")
-    week = content_calendar.list_week("2026-11-18T00:00:00+08:00")
-    assert [row["id"] for row in week] == [item["id"]]
-    assert content_calendar.due_reminders(now="2026-11-21T09:00:00+08:00") == []
-    assert [row["id"] for row in content_calendar.due_reminders(now="2026-11-21T11:00:00+08:00")] == [item["id"]]
-    content_calendar.mark_reminded(item["id"])
-    assert content_calendar.due_reminders(now="2026-11-21T11:00:00+08:00") == []
+        with pytest.raises(ValueError, match="不允许"):
+            content_calendar.update(item["id"], status="published")
+        item = content_calendar.update(item["id"], status="draft")
+        assert item["status"] == "draft"
+        with pytest.raises(ValueError, match="不允许"):
+            content_calendar.update(item["id"], status="ready")
+        item = content_calendar.update(item["id"], planned_at="2026-11-21T10:00:00+08:00")
+        assert item["planned_at"].startswith("2026-11-21")
+        week = content_calendar.list_week("2026-11-18T00:00:00+08:00")
+        assert [row["id"] for row in week] == [item["id"]]
+        assert content_calendar.due_reminders(now="2026-11-21T09:00:00+08:00") == []
+        assert [row["id"] for row in content_calendar.due_reminders(now="2026-11-21T11:00:00+08:00")] == [item["id"]]
+        content_calendar.mark_reminded(item["id"])
+        assert content_calendar.due_reminders(now="2026-11-21T11:00:00+08:00") == []
 
-    other = owner_accounts.create_account("M1 隔离账号", {})
-    other_job = _make_job(account_id=other["id"], title="另一个账号的内容")
-    other_item = content_calendar.create(
-        other_job, account_id=other["id"], planned_at=planned
-    )
-    assert [row["id"] for row in content_calendar.list_range("2026-11-01", "2026-12-01")] == [item["id"]]
-    with pytest.raises(ValueError, match="日历计划不存在"):
-        content_calendar.get(other_item["id"], account_id="default")
+        other = owner_accounts.create_account("M1 隔离账号", {})
+        other_job = _make_job(account_id=other["id"], title="另一个账号的内容")
+        other_item = content_calendar.create(
+            other_job, account_id=other["id"], planned_at=planned
+        )
+        assert [row["id"] for row in content_calendar.list_range("2026-11-01", "2026-12-01")] == [item["id"]]
+        with pytest.raises(ValueError, match="日历计划不存在"):
+            content_calendar.get(other_item["id"], account_id="default")
+    finally:
+        # 计划位写的是固定历史时间点，残留行会变成 /api/calendar/due 的逾期污染。
+        if other_item is not None:
+            content_calendar.delete(other_item["id"], account_id=other["id"])
+        content_calendar.delete(item["id"])
 
 
 def test_calendar_normalizes_timezone_offsets():
@@ -133,15 +141,18 @@ def test_calendar_normalizes_timezone_offsets():
     item = content_calendar.create(
         job_id, planned_at="2026-11-20T00:30:00+08:00"
     )
-    assert item["planned_at"].startswith("2026-11-19T16:30")
+    try:
+        assert item["planned_at"].startswith("2026-11-19T16:30")
 
-    # +08:00 的 00:30 属于 UTC 前一天，不能落进 20 日 UTC 的区间。
-    assert content_calendar.list_range(
-        "2026-11-20T00:00:00Z", "2026-11-21T00:00:00Z"
-    ) == []
-    assert [row["id"] for row in content_calendar.list_range(
-        "2026-11-19T00:00:00Z", "2026-11-20T00:00:00Z"
-    )] == [item["id"]]
+        # +08:00 的 00:30 属于 UTC 前一天，不能落进 20 日 UTC 的区间。
+        assert content_calendar.list_range(
+            "2026-11-20T00:00:00Z", "2026-11-21T00:00:00Z"
+        ) == []
+        assert [row["id"] for row in content_calendar.list_range(
+            "2026-11-19T00:00:00Z", "2026-11-20T00:00:00Z"
+        )] == [item["id"]]
+    finally:
+        content_calendar.delete(item["id"])
 
 
 def test_note_metrics_capture_from_outcome_and_manual_upsert():
@@ -257,7 +268,6 @@ def test_preflight_reuses_gate_without_creating_session(monkeypatch):
     assert result["ready"] is True
     assert result["selected_count"] == 1
     assert result["cover_count"] == 1
-    assert result["ai_labeled_count"] == 1
     with connect() as conn:
         after = conn.execute("SELECT COUNT(*) AS n FROM publish_sessions").fetchone()["n"]
     assert after == before
@@ -265,8 +275,8 @@ def test_preflight_reuses_gate_without_creating_session(monkeypatch):
     monkeypatch.setattr(
         preflight.asset_sets,
         "selected_assets",
-        lambda job: [{"id": 99, "is_cover": 0, "has_ai_label": 0}],
+        lambda job: [{"id": 99, "is_cover": 0}],
     )
     blocked = preflight.check_job(job_id)
     assert blocked["ready"] is False
-    assert {item["id"] for item in blocked["blocking"]} >= {"cover_asset", "ai_labels"}
+    assert {item["id"] for item in blocked["blocking"]} >= {"cover_asset"}

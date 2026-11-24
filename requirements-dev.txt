@@ -8,3 +8,10 @@ pytest>=9,<10
 # - 因此 httpx2 是测试环境的真实必需依赖，保留并锁定上界；生产 requirements.txt 不包含它。
 # 核对命令：python -c "import inspect, starlette.testclient as t; print([l for l in inspect.getsource(t).splitlines() if 'httpx' in l][:6])"
 httpx2>=2.9,<3
+
+# 并行/超时/覆盖率（2026-11-20）：CI 用 `pytest -n 4` 跑全量，缺少 xdist 会直接
+# `unrecognized arguments: -n`；timeout 给“测试里的浏览器/子进程卡死”兜底，
+# 避免 CI 跑满 job 级 timeout 才失败；cov 用于量化覆盖缺口而非门禁。
+pytest-xdist>=3.8,<4
+pytest-timeout>=2.3,<3
+pytest-cov>=6,<8

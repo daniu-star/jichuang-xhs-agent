@@ -27,9 +27,11 @@ REAL_DB = ROOT / "data" / "jichuang.db"
 PYTHON = sys.executable
 BASELINE_VERSION = 8
 
-pytestmark = pytest.mark.skipif(
-    not REAL_DB.is_file(), reason="data/jichuang.db 不存在，无法做真实库迁移演练"
-)
+# 迁移演练的“源库”：优先只读复制开发者本机真实库（保留原有证据等级）；
+# 干净检出/CI 上没有 data/jichuang.db（.gitignore 忽略 data/）时，由
+# _provision_source_database 用当前代码现造一个同结构库，让这 5 条用例在 CI 里
+# 真跑，而不是整模块静默 skip。
+SOURCE_DB = REAL_DB
 
 
 def _sha256(path: Path) -> str:
@@ -60,15 +62,60 @@ def _run_script(
     )
 
 
-def _copy_real_db(destination: Path) -> Path:
-    """只读复制真实库（含可能存在的 WAL/SHM 侧车），返回副本路径。"""
+def _copy_database(source: Path, destination: Path) -> Path:
+    """只读复制库文件（含可能存在的 WAL/SHM 侧车），返回副本路径。"""
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(REAL_DB, destination)
+    shutil.copy2(source, destination)
     for suffix in ("-wal", "-shm"):
-        sidecar = REAL_DB.with_name(REAL_DB.name + suffix)
+        sidecar = source.with_name(source.name + suffix)
         if sidecar.exists():
             shutil.copy2(sidecar, destination.with_name(destination.name + suffix))
     return destination
+
+
+def _copy_source_db(destination: Path) -> Path:
+    """把当前源库复制到临时目录；写操作只发生在副本上。"""
+    return _copy_database(SOURCE_DB, destination)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _provision_source_database(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """没有开发者真实库时，用当前代码现造一个同结构源库。
+
+    CI 是干净检出，`data/` 在 .gitignore 里，缺库时本模块原本整体 skip，
+    等于“迁移脚本从来没有在 CI 里被验证过”。这里改为按需现造：init_db 建出
+    当前 schema 并写入 schema_migrations，再插 1 条历史任务，让“迁移不丢历史
+    数据”的断言仍有真实对象可验证。真实库存在时保持原行为（只读复制）。
+    """
+    global SOURCE_DB
+    # 真实库存在时保持原行为；CI 没有 data/jichuang.db 时走下面的现造分支。
+    # JICHUANG_MIGRATION_FORCE_PROVISION=1 用来在本机复现 CI 路径（同一份代码，
+    # 不依赖开发者机器上的 data/），避免“只在 CI 才走的分支”永远没人验证。
+    if REAL_DB.is_file() and os.environ.get("JICHUANG_MIGRATION_FORCE_PROVISION", "") != "1":
+        return
+    from app.config import settings
+    from app.db import connect, init_db, utc_now
+    from app.services import agent
+
+    init_db()
+    with connect() as conn:
+        cursor = conn.execute(
+            """
+            INSERT INTO topic_cards
+            (title, audience, user_problem, angle, content_function, score,
+             evidence_ids, evidence_mode, knowledge_refs, status, created_at)
+            VALUES ('CI 迁移基线选题', '迁移测试', '验证 8→当前版本不丢历史',
+                    '迁移', '教程', 80.0, '[]', 'self_experience_required', '[]',
+                    'candidate', ?)
+            """,
+            (utc_now(),),
+        )
+        topic_id = cursor.lastrowid
+    agent.create_job(topic_id)
+
+    source = Path(settings.data_dir) / "jichuang.db"
+    assert source.is_file(), "init_db 之后应存在 jichuang.db"
+    SOURCE_DB = _copy_database(source, tmp_path_factory.mktemp("migration-source") / "jichuang.db")
 
 
 def _db_state(db_path: Path) -> dict:
@@ -145,8 +192,8 @@ def _parse_json(proc: subprocess.CompletedProcess[str]) -> dict:
 def test_schema8_migration_preserves_history_and_creates_backups(tmp_path: Path):
     """8 → 当前版本：历史表行数不丢、完整性与外键通过、迁移前后都有备份。"""
     data_dir = tmp_path / "data"
-    db_path = _copy_real_db(data_dir / "jichuang.db")
-    real_hash_before = _sha256(REAL_DB)
+    db_path = _copy_source_db(data_dir / "jichuang.db")
+    real_hash_before = _sha256(SOURCE_DB)
 
     real_state = _db_state(db_path)
     assert real_state["schema_version"] is not None, "真实库缺少 schema_migrations"
@@ -213,13 +260,13 @@ def test_schema8_migration_preserves_history_and_creates_backups(tmp_path: Path)
     ]
     assert len(backups_after) == pre_count
 
-    assert _sha256(REAL_DB) == real_hash_before, "测试不得修改真实库 data/jichuang.db"
+    assert _sha256(SOURCE_DB) == real_hash_before, "测试不得修改真实库 data/jichuang.db"
 
 
 def test_check_reports_pending_readonly(tmp_path: Path):
     """--check 只读：检出 8 → 当前版本待迁移，不修改数据库、不创建备份。"""
     data_dir = tmp_path / "data"
-    db_path = _copy_real_db(data_dir / "jichuang.db")
+    db_path = _copy_source_db(data_dir / "jichuang.db")
     _make_schema8(db_path)
     hash_before = _sha256(db_path)
     version_before = _db_state(db_path)["schema_version"]
@@ -248,7 +295,7 @@ def test_check_reports_pending_readonly(tmp_path: Path):
 def test_backup_retention_and_restore_drill(tmp_path: Path):
     """备份完整性与保留策略、恢复演练的 schema/integrity/行数校验与 init_db 启动。"""
     data_dir = tmp_path / "data"
-    db_path = _copy_real_db(data_dir / "jichuang.db")
+    db_path = _copy_source_db(data_dir / "jichuang.db")
     _make_schema8(db_path)
     expected_jobs = _db_state(db_path)["table_counts"].get("content_jobs")
     backup_root = data_dir / "backups"
@@ -359,7 +406,7 @@ def test_failed_migration_keeps_source_database_usable(tmp_path: Path):
     """
     data_dir = tmp_path / "data"
     data_dir.mkdir()
-    broken = _copy_real_db(data_dir / "jichuang.db")
+    broken = _copy_source_db(data_dir / "jichuang.db")
     _make_schema8(broken)
     expected_jobs = _db_state(broken)["table_counts"].get("content_jobs")
     with sqlite3.connect(broken) as conn:
@@ -371,7 +418,7 @@ def test_failed_migration_keeps_source_database_usable(tmp_path: Path):
         )
         conn.commit()
 
-    real_hash_before = _sha256(REAL_DB)
+    real_hash_before = _sha256(SOURCE_DB)
     result = _run_script("migrate.py", "--json", "--db", str(broken))
     assert result.returncode == 1, f"迁移应失败：{result.stdout}\n{result.stderr}"
     payload = _parse_json(result)
@@ -390,8 +437,8 @@ def test_failed_migration_keeps_source_database_usable(tmp_path: Path):
     assert state["table_counts"].get("content_jobs") == expected_jobs
 
     # 真实库未被测试修改，仍可正常打开
-    assert _sha256(REAL_DB) == real_hash_before, "迁移失败测试不得修改真实库"
-    with sqlite3.connect(f"file:{REAL_DB.as_posix()}?mode=ro", uri=True) as conn:
+    assert _sha256(SOURCE_DB) == real_hash_before, "迁移失败测试不得修改真实库"
+    with sqlite3.connect(f"file:{SOURCE_DB.as_posix()}?mode=ro", uri=True) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
 
@@ -402,7 +449,7 @@ def test_corrupt_database_is_rejected_without_side_effects(tmp_path: Path):
     corrupt = data_dir / "jichuang.db"
     corrupt.write_bytes(b"this is not a sqlite database" + b"\x00" * 4096)
     corrupt_hash = _sha256(corrupt)
-    real_hash_before = _sha256(REAL_DB)
+    real_hash_before = _sha256(SOURCE_DB)
 
     result = _run_script("migrate.py", "--json", "--db", str(corrupt))
     assert result.returncode == 2, result.stdout + result.stderr
@@ -411,5 +458,5 @@ def test_corrupt_database_is_rejected_without_side_effects(tmp_path: Path):
     assert "not a database" in (payload["error"] or "")
     assert _sha256(corrupt) == corrupt_hash
     assert not (data_dir / "backups").exists()
-    assert _sha256(REAL_DB) == real_hash_before
+    assert _sha256(SOURCE_DB) == real_hash_before
 

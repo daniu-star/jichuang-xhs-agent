@@ -127,22 +127,29 @@
   document.getElementById('publish-note').addEventListener('click', async () => {
     const text = document.getElementById('editor').innerText || '';
     document.getElementById('publish-note').disabled = true;
-    try {
-      await fetch('/mock/publish', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-        text: text,
-        title: (document.getElementById('title-input') || {}).value || '',
-        images: (document.getElementById('upload-preview') || {}).children.length || 0,
-        at: new Date().toISOString(),
-        scenario: scenario,
-      }),
-      });
-    } catch (error) {
+    // 先发起请求，但不阻塞成功态的渲染：真实站点点击后立刻进入"发布成功"页，
+    // 而发布 worker 在沙盒里的结果核对只有约 250ms 一次的窗口（机器繁忙时
+    // POST 往返 + JS 调度很容易超过），若等 fetch 回来再渲染会偶发 result_unknown。
+    const recorded = fetch('/mock/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+      text: text,
+      title: (document.getElementById('title-input') || {}).value || '',
+      images: (document.getElementById('upload-preview') || {}).children.length || 0,
+      at: new Date().toISOString(),
+      scenario: scenario,
+    }),
+    }).catch((error) => {
       log('publish-failed: ' + error);
-      return;
+    });
+    // 失败场景必须保持"没有成功提示"的语义，只有正常场景才立刻给出成功态。
+    if (scenario !== 'unknown' && scenario !== 'crash') {
+      hide('step-review');
+      show('step-done');
+      log('published');
     }
+    await recorded;
     if (scenario === 'unknown') {
       // 结果未知：不显示任何成功提示
       log('result-unknown');
@@ -152,11 +159,7 @@
       // 页面在发布瞬间失效，结果无法确认
       document.body.innerHTML = '<p>页面已失效</p>';
       location.href = '/mock/broken';
-      return;
     }
-    hide('step-review');
-    show('step-done');
-    log('published');
   });
 </script>
 </body>

@@ -42,7 +42,7 @@ def test_calendar_api_create_list_status_and_reminder(client):
     assert item["status"] == "idea"
     assert item["note"] == "M2"
 
-    week = client.get("/api/calendar/week")
+    week = client.get("/api/calendar/week", params={"anchor": planned})
     assert week.status_code == 200
     assert any(row["id"] == item["id"] for row in week.json())
 
