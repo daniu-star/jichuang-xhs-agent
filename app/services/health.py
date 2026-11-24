@@ -51,6 +51,9 @@ COMPONENT_ORDER: tuple[str, ...] = (
     "publisher",
     "ops_gate",
     "local_guard",
+    # R12：启动门禁结论（与 scripts/preflight.py --block-on-fail 同一套判定）。
+    # 放在最后：它是对前 7 项的综合推断，不是新的外部依赖探测。
+    "preflight",
 )
 
 # 本地内容生产所依赖的基础能力：坏掉时整体必须是 not_ready。
@@ -449,6 +452,9 @@ def _components(
         # 本机防护策略（security.md §5）：不是外部依赖探测，而是"防护是否真的生效"。
         # 绑到 0.0.0.0 时本层整体放行，必须在 ready 里降级可见，而不是只躺在日志里。
         "local_guard": _local_guard_component(request_scope),
+        # R12：启动门禁。从上面已采集的 probe 值派生，不新增探测（detail 见
+        # app/services/startup_gate.py 的 from_health）。
+        "preflight": _preflight_component(values),
     }
 
 
@@ -640,6 +646,45 @@ def _local_guard_component(
     hosts = policy.get("allowed_hosts") or []
     return _component(
         READY, f"本机防护生效（白名单 {len(hosts)} 个 host）", policy=policy
+    )
+
+
+def _preflight_component(values: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """把启动门禁结论折成第 8 个组件（R12）。
+
+    与 ``scripts/preflight.py --block-on-fail`` 共用 :mod:`app.services.startup_gate`
+    的判定，因此「命令行说能启动」和「/ready 说能启动」不会互相矛盾。
+    这里只用已采集的 probe 值派生，不额外探测端口与浏览器二进制：端口在服务内部
+    必然被自己占用，浏览器二进制只适合启动前的本地门禁。
+    """
+    from app.services import startup_gate
+
+    try:
+        gate = startup_gate.from_health(values)
+    except Exception as exc:  # noqa: BLE001 - 健康检查不能因为门禁自身异常而 500
+        return _component(DEGRADED, f"启动门禁评估失败：{type(exc).__name__}")
+
+    blocking = gate.get("blocking") or []
+    warnings = gate.get("warnings") or []
+    extra = {
+        "checks": gate.get("checks") or [],
+        "blocking": [str(item.get("detail")) for item in blocking],
+        "warnings": [str(item.get("detail")) for item in warnings],
+    }
+    if blocking:
+        detail = "；".join(
+            f"{item.get('label')}：{item.get('detail')}" for item in blocking[:3]
+        )
+        return _component(NOT_READY, f"启动门禁未通过：{detail}", **extra)
+    if warnings:
+        detail = "；".join(
+            f"{item.get('label')}：{item.get('detail')}" for item in warnings[:3]
+        )
+        return _component(DEGRADED, f"启动门禁有警告：{detail}", **extra)
+    return _component(
+        READY,
+        f"启动门禁 {len(gate.get('checks') or [])} 项全部通过",
+        **extra,
     )
 
 

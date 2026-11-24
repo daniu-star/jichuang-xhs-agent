@@ -14,7 +14,14 @@ from typing import Any, Iterable
 
 from app.config import settings
 from app.db import connect, json_dump, json_load, row_dict, utc_now
-from app.services import behavior, content_gate, publish_accounts, run_context, security_events
+from app.services import (
+    archive_retention,
+    behavior,
+    content_gate,
+    publish_accounts,
+    run_context,
+    security_events,
+)
 from app.services.agent import get_job
 from app.services.metrics import COUNT_FIELDS, field_status, normalize_timestamp, parse_timestamp
 from app.services.publisher import (
@@ -468,6 +475,14 @@ def prepare(
     频率档位是保护真实账号的手段，沙盒模式不访问真实站点，因此不施放档位限制，
     但内容级闸门（含重复发布）在沙盒下同样强制。
     """
+    # R12：发布会话开始前顺手清理诊断归档（launch_errors / publish-*.log）。
+    # best-effort：prune_all 内部吞掉异常，这里的 try 只是防止将来改动把它变成
+    # 会抛的函数时伤到发布主链路。
+    try:
+        archive_retention.prune_all()
+    except Exception:  # noqa: BLE001 - 清理失败绝不能阻止发布
+        LOGGER.warning("发布会话开始前的归档清理失败（不影响发布）", exc_info=True)
+
     if mode not in ("dry_run", "live"):
         raise PublishError("未知的发布模式")
     if mode == "live" and not settings.allow_auto_publish:
