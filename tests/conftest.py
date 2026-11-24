@@ -8,6 +8,7 @@ from __future__ import annotations
 import gc
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -140,11 +141,32 @@ def _isolate_content_calendar():
     就会被 ``/api/calendar/due`` 判为逾期，污染后续用例的全局空断言。所有条目共享
     同一个临时库，单表 DELETE 的成本可以忽略。
     """
+    from app.config import settings
     from app.db import connect
 
     def _clear() -> None:
-        with connect() as conn:
-            conn.execute("DELETE FROM content_calendar")
+        # Windows 上杀毒/索引服务偶尔会在建 WAL 的瞬间持有文件句柄，SQLite 报
+        # "attempt to write a readonly database" 或 "database is locked"。这是
+        # 瞬时状态（同一库后续写入正常），重试即可；与应用层
+        # ``app.db.init_db`` 的 _TRANSIENT_DB_ERRORS 策略保持一致，重试仍失败则原样抛出。
+        for attempt in range(3):
+            try:
+                with connect() as conn:
+                    conn.execute("DELETE FROM content_calendar")
+                return
+            except sqlite3.OperationalError as exc:
+                message = str(exc).lower()
+                transient = any(
+                    token in message for token in ("readonly", "locked", "busy")
+                )
+                if attempt == 2 or not transient:
+                    raise
+                print(
+                    f"[conftest] 日历清理瞬时失败（第 {attempt + 1} 次）：{exc}；"
+                    f"db={settings.app_db}；重试中",
+                    file=sys.stderr,
+                )
+                time.sleep(0.2 * (attempt + 1))
 
     _clear()
     try:

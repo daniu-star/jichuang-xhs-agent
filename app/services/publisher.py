@@ -512,6 +512,38 @@ def list_assets(content_job_id: int) -> list[dict[str, Any]]:
         ]
 
 
+_WORKER_ENV_FLAGS = {
+    "PLAYWRIGHT_HEADLESS": "playwright_headless",
+    "ENABLE_XHS_PUBLISH": "enable_xhs_publish",
+    "JICHUANG_ALLOW_AUTO_PUBLISH": "allow_auto_publish",
+}
+_WORKER_ENV_STRINGS = {
+    "XHS_PUBLISH_BASE_URL": "publish_base_url",
+    "JICHUANG_DATA_DIR": "data_dir",
+    "XHS_GRAY_MODE": "gray_mode",
+}
+
+
+def _worker_env() -> dict[str, str]:
+    """发布 worker 子进程的环境变量：继承当前环境，并显式对齐父进程 settings。
+
+    worker 是独立进程，会自己读 app.config.settings；测试/运维在当前进程里
+    替换 settings（例如 sandbox 的 publish_base_url）时，必须把值显式传给
+    子进程，否则父子读到的站点与模式不一致。settings 未变时生成的 env 与
+    「纯继承 os.environ」等价；空的 executable 不写键，避免用空串盖掉外部
+    注入的浏览器路径。
+    """
+    env = dict(os.environ)
+    for key, attr in _WORKER_ENV_FLAGS.items():
+        env[key] = "true" if bool(getattr(settings, attr)) else "false"
+    for key, attr in _WORKER_ENV_STRINGS.items():
+        env[key] = str(getattr(settings, attr))
+    executable = str(settings.playwright_executable or "").strip()
+    if executable:
+        env["PLAYWRIGHT_CHROMIUM_EXECUTABLE"] = executable
+    return env
+
+
 def prepare_publish(
     content_job_id: int,
     *,
@@ -614,6 +646,7 @@ def prepare_publish(
         process = subprocess.Popen(
             [sys.executable, "-m", "app.publish_worker", session_id],
             cwd=settings.root,
+            env=_worker_env(),
             stdout=stdout,
             stderr=stderr,
             creationflags=creation_flags,

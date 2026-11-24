@@ -231,3 +231,129 @@ def test_launch_failure_archives_diagnostics_outside_session_dir(tmp_path):
     assert archive.read_text(encoding="utf-8") == (
         session_dir / publish_worker.LAUNCH_ERROR_FILENAME
     ).read_text(encoding="utf-8")
+
+
+def test_worker_env_propagates_parent_settings(monkeypatch):
+    """worker 子进程必须读到父进程当前 settings（sandbox 测试靠它注入假站点）。"""
+    from dataclasses import replace
+
+    from app.services import publisher
+
+    fake = replace(
+        publisher.settings,
+        publish_base_url="http://127.0.0.1:8899",
+        playwright_headless=True,
+        playwright_executable="",
+        enable_xhs_publish=True,
+        allow_auto_publish=False,
+        gray_mode="publish",
+    )
+    monkeypatch.setattr(publisher, "settings", fake)
+    # 继承的环境里不能预先有 executable，否则无法断言「空值不写键」
+    monkeypatch.delenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE", raising=False)
+    monkeypatch.setenv("JICHUANG_TEST_INHERITED", "keep-me")
+
+    env = publisher._worker_env()
+
+    assert env["XHS_PUBLISH_BASE_URL"] == "http://127.0.0.1:8899"
+    assert env["PLAYWRIGHT_HEADLESS"] == "true"
+    assert env["JICHUANG_DATA_DIR"] == str(fake.data_dir)
+    assert env["ENABLE_XHS_PUBLISH"] == "true"
+    assert env["JICHUANG_ALLOW_AUTO_PUBLISH"] == "false"
+    assert env["XHS_GRAY_MODE"] == "publish"
+    assert "PLAYWRIGHT_CHROMIUM_EXECUTABLE" not in env
+    # settings 未覆盖的键继续从当前环境继承（不引入行为漂移）
+    assert env["JICHUANG_TEST_INHERITED"] == "keep-me"
+
+    with_executable = replace(fake, playwright_executable="C:/chrome/chrome.exe")
+    monkeypatch.setattr(publisher, "settings", with_executable)
+    assert (
+        publisher._worker_env()["PLAYWRIGHT_CHROMIUM_EXECUTABLE"]
+        == "C:/chrome/chrome.exe"
+    )
+
+
+def test_classify_launch_error_recognizes_profile_in_use():
+    from app.publish_runtime import launch as launch_runtime
+
+    exit_21 = RuntimeError(
+        "BrowserType.launch_persistent_context: Target page, context or browser "
+        "has been closed\n<process did exit: exitCode=21, signal=null>"
+    )
+    marker = RuntimeError("CHROME_RESULT_CODE_PROFILE_IN_USE")
+    wording = RuntimeError("The user data directory is already in use")
+    other = RuntimeError("Target page, context or browser has been closed")
+
+    assert launch_runtime.classify_launch_error(exit_21) == "profile_in_use"
+    assert launch_runtime.classify_launch_error(marker) == "profile_in_use"
+    assert launch_runtime.classify_launch_error(wording) == "profile_in_use"
+    assert launch_runtime.classify_launch_error(other) == "other"
+
+
+def test_launch_retry_profile_in_use_waits_within_bound_then_recovers(monkeypatch):
+    from app.publish_runtime import launch as launch_runtime
+
+    sleeps: list[float] = []
+    real_sleep = launch_runtime.time.sleep
+
+    def _record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(launch_runtime.time, "sleep", _record_sleep)
+    error = (
+        "BrowserType.launch_persistent_context: Target page, context or browser "
+        "has been closed\n<process did exit: exitCode=21, signal=null>"
+    )
+    calls = 0
+
+    def launch():
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise RuntimeError(error)
+        return "context"
+
+    context, records = launch_runtime.launch_with_retry(
+        launch, profile_wait=0.3, profile_poll=0.05
+    )
+
+    assert context == "context"
+    assert calls == 3
+    assert records[0]["classification"] == "profile_in_use"
+    assert records[1]["classification"] == "profile_in_use"
+    assert records[2]["ok"] is True
+    # 走的是 profile 锁轮询（poll 粒度），不是普通 1.5s backoff
+    assert sleeps
+    assert max(sleeps) <= 0.05
+    # 第一次等待窗口有硬上限：不超过传入的 profile_wait
+    assert sum(sleeps) <= 0.35
+
+
+def test_mark_launch_failed_profile_in_use_message(tmp_path):
+    from app.publish_runtime import launch as launch_runtime
+
+    session_dir = _session_dir(tmp_path)
+    exc = RuntimeError(
+        "BrowserType.launch_persistent_context: Target page, context or browser "
+        "has been closed\n<process did exit: exitCode=21, signal=null>"
+    )
+
+    launch_runtime._mark_launch_failed(
+        session_dir,
+        exc,
+        [{"attempt": 1, "ok": False, "error": "exitCode=21", "seconds": 1.0}],
+    )
+
+    text = (session_dir / launch_runtime.LAUNCH_ERROR_FILENAME).read_text(
+        encoding="utf-8"
+    )
+    assert "classification: profile_in_use" in text
+
+    payload = json.loads((session_dir / "status.json").read_text(encoding="utf-8"))
+    assert payload["status"] == "failed"
+    assert payload["failure_code"] == "browser_launch_failed"
+    assert payload["message"] == launch_runtime.PROFILE_IN_USE_MESSAGE
+    assert "占用浏览器配置" in payload["message"]
+    # 不能把 profile 占用误诊成安全软件拦截
+    assert "安全软件" not in payload["message"]

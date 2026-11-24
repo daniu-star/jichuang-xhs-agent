@@ -38,7 +38,13 @@ from .dom import (
     wait_publish_result,
 )
 from .flow import _run_creator_flow
-from .launch import LAUNCH_ATTEMPT_ERROR_CHARS, _cleanup_stale_browser, _mark_launch_failed, launch_with_retry
+from .launch import (
+    LAUNCH_ATTEMPT_ERROR_CHARS,
+    _cleanup_stale_browser,
+    _mark_launch_failed,
+    classify_launch_error,
+    launch_with_retry,
+)
 from .processes import (
     _CloseWatchdog,
     close_browser_resources,
@@ -152,6 +158,7 @@ def main(session_id: str) -> None:
                     "attempt": record.get("attempt"),
                     "error": str(record.get("error") or "")[:LAUNCH_ATTEMPT_ERROR_CHARS],
                     "seconds": record.get("seconds"),
+                    "classification": record.get("classification", "other"),
                 },
             )
             launch_attempts.append(record)
@@ -163,6 +170,7 @@ def main(session_id: str) -> None:
             context, _launch_records = launch_with_retry(
                 lambda: playwright.chromium.launch_persistent_context(**launch_args),
                 on_attempt=_on_launch_attempt,
+                profile_dir=profile_dir,
             )
         except Exception as exc:
             # 失败发生在任何发布动作之前：落完整诊断（含 Browser logs）并写可行动
@@ -175,6 +183,7 @@ def main(session_id: str) -> None:
                 detail={
                     "attempts": len(launch_attempts),
                     "error": redact(str(exc))[:LAUNCH_ATTEMPT_ERROR_CHARS],
+                    "classification": classify_launch_error(exc),
                 },
             )
             return

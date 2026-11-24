@@ -330,6 +330,14 @@ API 文档在 <http://127.0.0.1:8765/docs>。
 
 本节只写已经过代码核验的能力；未实现的明确写「未实现」，不写成「已支持」。
 
+### 已知能力缺失
+
+本节汇总本产品**不提供**的能力，避免把「没做」误读成「已支持」；详细口径见各小节与 `交付包说明.md` 的「已知限制与运维前置」。
+
+- **不提供 AI 生成内容标识**：可见角标、文件元数据、sidecar 均不生成，发布包也不写入此类标识。若发布目标平台对 AI 生成内容有标识要求，需由发布者自行完成并承担合规责任（见下节「AI 生成内容合规（不写入标识）」）。
+- **24h / 72h / 7d 复盘不是全自动**：调度每天 10:00 只把到期的回收任务标成 `overdue`；回填需人工在发布中心点「立即回填」，或显式开启执行器（`JICHUANG_RECOVERY_EXECUTOR=dry_run/live`，默认 `off`）。`live` 还需要本机创作者登录态 + 真实抓取通道，本机构建未接入真实通道，缺任一项会 fail-closed（424 / 503），不写 0、不标成功（见「24h / 72h / 7d 复盘」）。
+- **网页版模型依赖本机浏览器登录态**：`ENABLE_WEB_MODELS`（默认 `true`）只是允许打开本机浏览器里的 Gemini / ChatGPT 网页版；登录态失效、验证码或站点风控会让任务停在 `needs_login` / 失败状态并回报原因，**不会伪造回答或结果**（见「Gemini / ChatGPT 网页版」）。
+
 ### AI 生成内容合规（不写入标识）
 
 - 本产品不写入 AI 生成内容标识（可见角标 / 文件元数据 / sidecar 均不生成）。若发布目标平台对 AI 生成内容有标识要求，请由发布者自行完成并承担合规责任。
@@ -364,23 +372,26 @@ python scripts\encrypt_stored_cookies.py --apply     # 停服后执行
 - 完成路径有两条：①执行器 `live` 成功写入（`metrics_source='executor'`、`source_tier='A'`、`resolved_by='executor'`）；②人工在「结果录入」提交快照（`resolved_by='manual'`）。两者都会写 `status='done'`；`attempts` 只由执行器尝试递增（`dry_run` 也计数），`last_error` 由执行器失败写入、成功清空。
 - 可验证方式：`pytest -q tests/test_recovery_executor.py tests/test_recovery_routes.py`。
 
-### 发布时浏览器启动失败（`launch_browser`）
+### 发布时浏览器启动失败：两类原因与处置
 
-- 拉起浏览器会重试（默认 2 次，间隔 1.5s）；仍失败则把会话置为
-  `failed` + `error_stage=launch_browser` + `failure_code=browser_launch_failed`，
-  文案明确「本次未发布任何内容，可直接重试」。**不会**写成 `result_unknown`，
-  也**不会**自动重试整单发布。
-- 诊断证据留两份：会话目录的 `launch_error.txt`，以及
-  `data/logs/launch_errors/<session_id>-launch_error.txt`（会话目录会被清理，
-  这份可以直接发给维护者）。两处内容一致，落盘前统一脱敏、截断 8000 字。
-- **已知未根除**：在「接近全量」的串行测试上下文里，Chromium 会先打印
-  `<launched> pid=...` 再崩溃退出，浏览器日志只有
-  `ANOMALY: meaningless REX prefix used`（用户态 hook / 安全软件注入的特征），
-  两次尝试都会失败。已用实验排除「profile 被并发占用」与「陈旧
-  `SingletonLock`」两个假设，因此不做删锁或改 profile 的破坏性动作。
-  遇到时的处理顺序：①看 `launch_errors/` 里的 Browser logs；②把 Chromium /
-  `chrome.exe` 加入本机安全软件白名单后重试；③仍失败请附该文件报障。
-- 可验证方式：`pytest -q tests/test_publish_launch_retry.py`。
+- 共同点：失败发生在任何发布动作之前；会话落 `failed` + `error_stage=launch_browser` + `failure_code=browser_launch_failed`，文案明确「本次未发布任何内容」；界面提供「重试发布」「查看诊断」两个动作。不会写成 `result_unknown`，也不会自动重试整单发布。
+- 判据在失败明细里：会话动作 `launch_browser_attempt` / `launch_browser_failed` 的 `detail.classification`，以及 `launch_error.txt` 首部的 `classification:` 行。
+
+**1. 浏览器配置被占用（`profile_in_use`）**
+
+- 判据：`classification=profile_in_use`；底层是 Chromium `exitCode=21`（`CHROME_RESULT_CODE_PROFILE_IN_USE`），通常是同账号上一场发布会话仍持有 `browser-profile`。
+- 产品行为：轮询 profile 锁释放（最多等 15s，每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。
+- 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
+- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复并有 780 passed 自测；但不代表启动失败不会再发生。
+
+**2. 其它启动失败**
+
+- 判据：失败明细里没有 `classification=profile_in_use`（即 `other`）；默认最多 2 次尝试、间隔 1.5s。
+- 处置：先看 `data/logs/launch_errors/<session_id>-launch_error.txt`（含尝试记录、分类与脱敏后的原始异常），再看 `data/logs/publish-<session_id>.out.log` / `.err.log`。若日志里仍是 `ANOMALY: meaningless REX prefix used`，多为本机安全软件 / 杀软用户态 hook 注入，可把 Chromium / `chrome.exe` 加入白名单后重试。
+- 诚实边界：仍可能失败；重试次数有上限，不会无限重试；产品无法在代码层保证浏览器 100% 拉起。
+
+- 诊断归档不变：会话目录 `launch_error.txt` + `data/logs/launch_errors/<session_id>-launch_error.txt`（脱敏、截断 8000 字）。
+- 可验证方式：`pytest -q tests/test_publish_launch_retry.py`（验证重试、分类与错误码，不验证本机安全软件行为）。
 
 ### 访问控制
 
