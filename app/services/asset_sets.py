@@ -68,7 +68,6 @@ def _asset_dict(row: Any, job_id: int) -> dict[str, Any]:
         "role": str(row["role"] or ""),
         "is_cover": bool(row["is_cover"]),
         "selected": bool(row["selected"]),
-        "has_ai_label": bool(row["has_ai_label"]),
         "width": int(row["width"] or 0),
         "height": int(row["height"] or 0),
         "model": str(row["model"] or ""),
@@ -557,34 +556,6 @@ def cleanup_unselected(job_id: int) -> dict[str, Any]:
     return {"removed": removed, "count": len(removed), "items": list_assets(job_id)}
 
 
-def apply_ai_labels(job_id: int, asset_ids: list[int] | None = None) -> dict[str, Any]:
-    from app.services import ai_label
-
-    assets = list_assets(job_id)
-    wanted = set(int(value) for value in asset_ids) if asset_ids else None
-    targets = [item for item in assets if wanted is None or item["id"] in wanted]
-    marked: list[int] = []
-    warnings: list[str] = []
-    for item in targets:
-        if item["has_ai_label"]:
-            continue
-        try:
-            if ai_label.apply_visible_and_metadata(item["path"]):
-                marked.append(item["id"])
-            else:
-                warnings.append(f"{item['name']} 无法写入 AI 标识")
-        except Exception as exc:  # noqa: BLE001 - 标识失败不阻断发布包
-            warnings.append(f"{item['name']} 标识失败：{exc}")
-    if marked:
-        with connect() as conn:
-            placeholders = ",".join("?" for _ in marked)
-            conn.execute(
-                f"UPDATE content_assets SET has_ai_label = 1, updated_at = ? WHERE job_id = ? AND id IN ({placeholders})",
-                (utc_now(), job_id, *marked),
-            )
-    return {"marked": marked, "count": len(marked), "warnings": warnings, "items": list_assets(job_id)}
-
-
 def summary(job_id: int) -> dict[str, Any]:
     assets = list_assets(job_id)
     selected = [item for item in assets if item["selected"]]
@@ -596,14 +567,11 @@ def summary(job_id: int) -> dict[str, Any]:
         warnings.append(f"已选 {len(selected)} 张，超过发布上限 {MAX_SELECTED} 张")
     if len(assets) > len(selected):
         warnings.append(f"还有 {len(assets) - len(selected)} 张未选图片，可在素材管理里删除")
-    if any(not item["has_ai_label"] for item in selected):
-        warnings.append("有图片还没有 AI 标识，下载发布包时会自动补")
     return {
         "total_count": len(assets),
         "selected_count": len(selected),
         "cover_asset_id": cover["id"] if cover else None,
         "cover_url": cover["url"] if cover else "",
-        "has_unlabeled": any(not item["has_ai_label"] for item in selected),
         "warnings": warnings,
     }
 

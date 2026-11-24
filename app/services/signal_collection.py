@@ -12,7 +12,7 @@ from typing import Any
 
 from app.connectors.spider_xhs import spider_xhs
 from app.db import connect, json_dump, json_load, row_dict, utc_now
-from app.services import run_context
+from app.services import collection, run_context
 from app.services.agent import save_signals
 from app.services.signal_dedupe import collapse_signals
 
@@ -133,24 +133,36 @@ def _finish_run(
     new_count: int,
     raw_count: int | None = None,
     details_enriched: int = 0,
+    status: str = collection.RUN_COMPLETED,
+    error: str = "",
+    config: dict[str, Any] | None = None,
 ) -> None:
+    """按真实结果落状态：有结果记 completed，0 条记 empty 并把原因写进 config.error。
+
+    状态与 collected_count 必须一致，不允许把「0 条」写成 completed。
+    """
     now = utc_now()
+    error_text = _text(error, 300)
+    config_json = json_dump({**(config or {}), "error": error_text}) if error_text else None
     with connect() as conn:
         conn.execute(
             """
             UPDATE collection_runs
-            SET status = 'completed', current_stage = 'done',
+            SET status = ?, current_stage = 'done',
                 collected_count = ?, new_count = ?, raw_count = ?,
-                details_enriched = ?, finished_at = ?, updated_at = ?
+                details_enriched = ?, finished_at = ?, updated_at = ?,
+                config_json = COALESCE(?, config_json)
             WHERE id = ?
             """,
             (
+                status,
                 collected_count,
                 new_count,
                 raw_count if raw_count is not None else collected_count,
                 details_enriched,
                 now,
                 now,
+                config_json,
                 run_id,
             ),
         )
@@ -402,12 +414,22 @@ def collect_signals(payload: dict[str, Any]) -> dict[str, Any]:
         merged = _dedupe(notes, limit)
         enriched = _enrich_details(merged)
         saved = save_signals(merged, run_id=run_id)
+        # 0 条不是成功：写 empty + 可执行的原因，避免 UI 显示「采集完成」。
+        empty_reason = ""
+        if not merged:
+            empty_reason = (
+                "本次采集没有取回任何内容（0 条）：可能是关键词/领域过窄、排序条件过严，"
+                "也可能是登录状态失效或平台限流。建议放宽条件后重试；若反复为空，先重新登录并检查采集通道"
+            )
         _finish_run(
             run_id,
             collected_count=len(merged),
             new_count=saved,
             raw_count=len(notes),
             details_enriched=enriched,
+            status=collection.RUN_EMPTY if empty_reason else collection.RUN_COMPLETED,
+            error=empty_reason,
+            config=config,
         )
     except CollectionInputError:
         _fail_run(run_id, "用户条件未匹配到可采集账号", config)
@@ -425,4 +447,6 @@ def collect_signals(payload: dict[str, Any]) -> dict[str, Any]:
         "raw_count": len(notes),
         "unique_count": len(merged),
         "details_enriched": enriched,
+        "status": (run or {}).get("status") or "",
+        "reason": empty_reason,
     }

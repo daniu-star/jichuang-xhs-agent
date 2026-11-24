@@ -36,6 +36,9 @@ RUN_QUEUED = "queued"
 RUN_RUNNING = "running"
 RUN_PARTIAL = "partial_success"
 RUN_COMPLETED = "completed"
+# 采集流程正常跑完、但一条结果也没取回：不是 completed，也不是失败。
+# 单独立状态，避免「0 条」被当成「采集成功」展示。
+RUN_EMPTY = "empty"
 RUN_CANCELLED = "cancelled"
 
 RUN_PAUSED_LOGIN = "paused_login"
@@ -46,6 +49,7 @@ RUN_FAILED_TERMINAL = "failed_terminal"
 
 RUN_TERMINAL = {
     RUN_COMPLETED,
+    RUN_EMPTY,
     RUN_PARTIAL,
     RUN_CANCELLED,
     RUN_FAILED_TERMINAL,

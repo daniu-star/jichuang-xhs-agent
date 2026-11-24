@@ -19,10 +19,20 @@ def check_job(job_id: int, *, account_id: str = "") -> dict[str, Any]:
     """单篇发布前检查单：复用 content_gate 的 preview 规则，不创建会话、不占档位。"""
     account_id = account_id or owner_accounts.current_account_id()
     job = agent.get_job(job_id, account_id)
-    gate = content_gate.evaluate(job_id, account_id=account_id, preview=True)
+    gate = content_gate.evaluate(
+        job_id, account_id=account_id, visibility_account_id=account_id, preview=True
+    )
+    # 素材文件在磁盘上缺失：不把它混进「发布前 12 项检查」，直接给出可读的 409，
+    # 否则用户只看到一堆莫名其妙的其他检查结果。
+    missing_assets = [
+        item for item in (gate.get("checks") or []) if item.get("code") == "asset_files"
+    ]
+    if missing_assets:
+        raise content_gate.MissingAssetFiles(
+            str(missing_assets[0].get("detail") or "素材文件缺失，请重新生成或替换后再发布")
+        )
     assets = asset_sets.selected_assets(job_id)
     selected_count = len(assets)
-    ai_labeled_count = len([item for item in assets if item.get("has_ai_label")])
     cover_count = len([item for item in assets if item.get("is_cover")])
     checks = list(gate.get("checks") or [])
     blocking = list(gate.get("blocking") or [])
@@ -43,20 +53,6 @@ def check_job(job_id: int, *, account_id: str = "") -> dict[str, Any]:
     elif selected_count:
         checks.append(_check("cover_asset", "封面", PASS, "封面已设置"))
 
-    if ai_labeled_count < selected_count:
-        check = _check(
-            "ai_labels",
-            "AI 内容标识",
-            BLOCK,
-            f"{selected_count - ai_labeled_count} 张素材缺少 AI 标识",
-        )
-        checks.append(check)
-        blocking.append(check)
-    else:
-        checks.append(
-            _check("ai_labels", "AI 内容标识", PASS, f"{ai_labeled_count}/{selected_count} 已标识")
-        )
-
     if job.get("status") == "published":
         warnings.append(_check("already_published", "发布状态", WARN, "该内容已标记发布"))
 
@@ -68,7 +64,6 @@ def check_job(job_id: int, *, account_id: str = "") -> dict[str, Any]:
         "gate_version": gate.get("gate_version", ""),
         "content_hash": gate.get("content_hash", ""),
         "selected_count": selected_count,
-        "ai_labeled_count": ai_labeled_count,
         "cover_count": cover_count,
         "checks": checks,
         "blocking": blocking,

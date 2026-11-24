@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ from app.services.normalize import (
     tag_signature,
     text_sha256,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 GATE_VERSION = "publish-gate-v1.1"
 
@@ -119,22 +122,52 @@ FINISHED_SESSION_STATUSES = (
 ) + PAUSED_SESSION_STATUSES
 
 
-def _check(code: str, label: str, status: str, detail: str = "") -> dict[str, Any]:
-    return {"code": code, "label": label, "status": status, "detail": detail}
+def _check(
+    code: str, label: str, status: str, detail: str = "", **extra: Any
+) -> dict[str, Any]:
+    """检查项。``extra`` 用来挂结构化补救动作（action/allowed_actions/...），
+
+    前端据此渲染按钮，而不是解析中文文案；不传时返回结构与旧版完全一致。
+    """
+    return {"code": code, "label": label, "status": status, "detail": detail, **extra}
 
 
-def _asset_files(content_job_id: int) -> list[Path]:
-    """发布闸门检查用户选中的图片，同时保留目录里的视频/未知文件用于拦截。"""
+class MissingAssetFiles(ValueError):
+    """选中的素材行还在库/清单里，但磁盘上的文件已经缺失。
+
+    素材被手工删除是真实场景；这属于"数据与文件不一致"的用户错误，调用方
+    应该回 409/422 与可读文案，而不是把 FileNotFoundError 冒成 500。
+    """
+
+
+def _safe_size(path: Path) -> int:
+    """取文件字节数；文件缺失/不可读时返回 0，让检查项给出可读结论而不抛异常。"""
+    try:
+        return int(path.stat().st_size)
+    except OSError:
+        return 0
+
+
+def _asset_files(content_job_id: int) -> tuple[list[Path], str]:
+    """发布闸门检查用户选中的图片，同时保留目录里的视频/未知文件用于拦截。
+
+    返回 ``(素材路径, 清单读取失败原因)``。读不到素材清单时不能静默降级成
+    「没有图片」：那会让 ``text_image`` 被放行、``image_text`` 报出误导性的
+    「没有选中图片」，真实原因（DB 锁/权限/迁移）被吞掉。失败原因交给
+    ``evaluate()`` 转成结构化 BLOCK 项。
+    """
     from app.services.asset_sets import package_assets
 
     selected: list[Path] = []
+    manifest_error = ""
     try:
         selected = [Path(item["path"]) for item in package_assets(content_job_id)]
-    except Exception:  # noqa: BLE001 - 旧数据库尚未迁移时回退文件目录
-        pass
+    except Exception:  # noqa: BLE001 - 记日志后由闸门给出可读拦截，不静默降级
+        LOGGER.exception("发布闸门读取素材清单失败 content_job_id=%s", content_job_id)
+        manifest_error = "素材清单读取失败，请重试或检查 data 目录权限（详情见服务端日志）"
     asset_dir = settings.assets_dir / str(content_job_id)
     if not asset_dir.exists():
-        return selected
+        return selected, manifest_error
     # package_assets 只收图片；视频/未知文件不进入发布包，但必须让闸门明确拦截。
     selected_names = {path.name for path in selected}
     extras = sorted(
@@ -145,7 +178,7 @@ def _asset_files(content_job_id: int) -> list[Path]:
         and not path.name.lower().endswith(".ai.json")
         and path.suffix.lower() not in IMAGE_EXTS
     )
-    return selected + extras
+    return selected + extras, manifest_error
 
 
 def compute_content_hash(
@@ -161,7 +194,7 @@ def compute_content_hash(
     for path in assets:
         digest.update(b"\x00")
         digest.update(path.name.encode("utf-8"))
-        digest.update(str(path.stat().st_size).encode("utf-8"))
+        digest.update(str(_safe_size(path)).encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -525,6 +558,7 @@ def evaluate(
     content_job_id: int,
     *,
     account_id: str = "",
+    visibility_account_id: str = "",
     now: str | None = None,
     preview: bool = False,
     publish_form: str = "",
@@ -534,8 +568,14 @@ def evaluate(
 
     ``preview=True`` 用于演练：不检查“发布开关”，也不占用当日档位；
     Playwright 与 Cookie 仍然检查，因为演练也要真的打开创作者页面。
+
+    ``visibility_account_id`` 是「调用者账号」，只用于防跨账号探测；``account_id``
+    只作为网关结果里的账号标记。两者不可混用：发布会话绑定的是「发布账号」，
+    与内容任务的属主账号是不同概念，用它过滤会把任务误判为不存在。
     """
-    job = get_job(content_job_id)
+    # P2：闸门按账号取任务，防止 A 账号探测 B 账号的内容/素材信息（get_job 带
+    # 账号时不属于该账号会按“任务不存在”处理）。
+    job = get_job(content_job_id, visibility_account_id or None)
     publish_mode = job.get("publish_mode") or "text_image"
     # 新自动化链路按“发布形态”判断；未显式传参时沿用旧 publish_mode，
     # 保证 sandbox 的文字配图/自有图片两条回归链路行为不变。
@@ -544,7 +584,7 @@ def evaluate(
         form = "image_text"
     title = (job.get("selected_title") or "").strip()
     body = (job.get("body") or "").strip()
-    assets = _asset_files(content_job_id)
+    assets, asset_manifest_error = _asset_files(content_job_id)
     images = [path for path in assets if path.suffix.lower() in IMAGE_EXTS]
     videos = [path for path in assets if path.suffix.lower() in VIDEO_EXTS]
     unknown_assets = [
@@ -552,6 +592,9 @@ def evaluate(
         for path in assets
         if path.suffix.lower() not in IMAGE_EXTS | VIDEO_EXTS
     ]
+    # 数据库/清单里还有这行素材、磁盘上文件却没了：用户手工删文件就会这样。
+    # 必须在闸门里明确拦截，不能等 compute_content_hash 抛 FileNotFoundError。
+    missing_assets = [path for path in assets if not path.is_file()]
     now_iso = now or utc_now()
     version_id = job.get("version_id")
     content_hash = compute_content_hash(
@@ -581,14 +624,42 @@ def evaluate(
     else:
         checks.append(_check("body_present", "正文", PASS, f"{len(body)} 字"))
 
+    # 2.5 素材文件本体：文件被手工删掉时给可读结论，而不是让 500 冒到接口层
+    if missing_assets:
+        names = "、".join(path.name for path in missing_assets[:5])
+        checks.append(
+            _check(
+                "asset_files",
+                "素材文件",
+                BLOCK,
+                f"素材文件缺失：{names}（可能已被手动删除，请重新生成或替换后再发布）",
+            )
+        )
+        if not preview:
+            raise MissingAssetFiles(f"素材文件缺失，请重新生成或替换后再发布：{names}")
+
+    # 2.6 素材清单读取失败：不能当成「没有图片」放行，否则 text_image 会被静默
+    # 放行为可发布，image_text 又会把原因误报成「没有选中图片」。
+    if asset_manifest_error:
+        checks.append(
+            _check(
+                "asset_manifest",
+                "素材清单",
+                BLOCK,
+                asset_manifest_error,
+                action="retry",
+                allowed_actions=["retry"],
+            )
+        )
+
     # 3 图片
     if len(images) > MAX_IMAGES:
         checks.append(
             _check("image_assets", "图片素材", BLOCK, f"{len(images)} 张，超过上限 {MAX_IMAGES}")
         )
-    elif images and any(path.stat().st_size > IMAGE_MAX_BYTES for path in images):
+    elif images and any(_safe_size(path) > IMAGE_MAX_BYTES for path in images):
         oversized = [
-            path.name for path in images if path.stat().st_size > IMAGE_MAX_BYTES
+            path.name for path in images if _safe_size(path) > IMAGE_MAX_BYTES
         ]
         checks.append(
             _check("image_assets", "图片素材", BLOCK, f"超过体积上限：{oversized}")
@@ -621,7 +692,7 @@ def evaluate(
         checks.append(_check("video_assets", "视频素材", PASS, "无视频素材"))
     else:
         bad_ext = [path.name for path in videos if path.suffix.lower() not in VIDEO_EXTS]
-        too_big = [path.name for path in videos if path.stat().st_size > VIDEO_MAX_BYTES]
+        too_big = [path.name for path in videos if _safe_size(path) > VIDEO_MAX_BYTES]
         if bad_ext or too_big:
             checks.append(
                 _check("video_assets", "视频素材", BLOCK, f"格式或体积不合规：{bad_ext + too_big}")
@@ -841,13 +912,16 @@ def evaluate(
             "images": [path.name for path in images],
             "videos": [path.name for path in videos],
             "manifest": [
-                {"name": path.name, "size": path.stat().st_size} for path in assets
+                {"name": path.name, "size": _safe_size(path)} for path in assets
             ],
         },
         "checks": checks,
         "blocking": blocking,
         "warnings": warnings,
         "can_publish": not blocking,
+        # 与 can_publish 同义的显式布尔：调用方（与验收测试）直接读 blocked，
+        # 避免依赖「not can_publish」的双重否定。
+        "blocked": bool(blocking),
         # 复制检测的完整报告：规则版本、五级命中、来源 content_id 与阈值，
         # 前端与审计日志可直接读取，不依赖 checks 里的一行明细字符串。
         "copy_guard": copy_report,
