@@ -205,7 +205,7 @@ vendor/Spider_XHS/   独立上游仓库
 - `app/connectors/spider_ops/`、`scripts/doctor_ops/`、`scripts/migrate_cookies_ops/`
 - 例：`app/services/ops.py` 现为 112 行再导出 shim，实现按职责在 `app/services/ops_ops/{checkpoints,reports,weekly,gate,jobs,...}.py`
 
-规模（R14 拆分后实测）：`app/` + `scripts/` 下最大 py 文件 **796 行**（`app/services/visual_summary.py`），**无 >800 行的业务代码文件**；拆分前最大为 `app/services/ops.py` 1321 行。
+规模（R14 拆分后实测）：`app/` + `scripts/` 下最大 py 文件 **800 行**（`app/services/visual_summary.py`；B 维补丁补注释后 796→801，随后清理 1 行空行至 800。全仓无 >800 文件，远低于 2000 行阈值）；拆分前最大为 `app/services/ops.py` 1321 行。
 
 ## 验证
 
