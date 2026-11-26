@@ -27,6 +27,8 @@ from app.services.recovery_executor import (
     TerminalState,
 )
 
+pytestmark = pytest.mark.usefixtures("clean_publish_state")
+
 SESSION_PREFIX = "r4-recovery-"
 BASE = "2026-01-01T00:00:00+00:00"
 BASE_MOMENT = datetime.fromisoformat(BASE)

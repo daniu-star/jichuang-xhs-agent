@@ -133,6 +133,58 @@ def _initialise_database(test_data_dir) -> None:
     init_db()
 
 
+# 只清「聚合断言会读到」的叶子表；content_jobs 被 asset_sets/content_assets/content_versions/
+# note_metrics/usage_events/web_model_runs 等 8 张表外键引用，删它会留下孤儿行，
+# 反而让 tests/test_stage1.py::test_integrity_check_returns_ok 的 foreign_key_check 变红。
+_PUBLISH_STATE_TABLES = (
+    "publish_recovery_tasks",
+    "publish_outcomes",
+    "stability_snapshots",
+    "behavior_budgets",
+    "action_logs",
+    "task_locks",
+    "collection_failures",
+    "publish_sessions",
+)
+
+
+@pytest.fixture(scope="module")
+def clean_publish_state():
+    """模块开始时清空一次「发布/行为」相关表，供依赖全库聚合断言的模块启用。
+
+    发布复盘（`publishing.experiment_report`）、行为稳定性（`behavior.frequency_expansion_allowed`）
+    与恢复任务扫描（`publishing.scan_due_recovery` / `recovery_list` 的 summary）都是**全库聚合**：
+    正向顺序时前一个用例留下的行恰好被更早的断言"顺便"消耗掉，反向顺序就会累积成
+    `assert 8 == 3`。与 `_isolate_content_calendar` 同源（共享临时库 + 全局断言），但**粒度取模块**：
+    模块内部有用例依赖前一个用例留下的状态（退避计时、执行器 done 迁移），逐用例清空会打断它们，
+    所以只在模块开始时清一次——刚好覆盖"跨模块反向污染"这一真实成因。
+    """
+    from app.db import connect
+
+    def _clear() -> None:
+        for attempt in range(3):
+            try:
+                with connect() as conn:
+                    # 这些表之间有多条外键（session → outcome/recovery/asset…），
+                    # 清库时按依赖序删不可靠，干脆在本连接内临时关闭外键检查：
+                    # 只在测试临时库、只在清理阶段生效，连接关闭即恢复默认。
+                    conn.execute("PRAGMA foreign_keys = OFF")
+                    for table in _PUBLISH_STATE_TABLES:
+                        conn.execute(f"DELETE FROM {table}")
+                return
+            except sqlite3.OperationalError as exc:  # 同 _isolate_content_calendar 的瞬时策略
+                message = str(exc).lower()
+                if attempt == 2 or not any(
+                    token in message for token in ("readonly", "locked", "busy")
+                ):
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+
+    _clear()
+    yield
+    _clear()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_content_calendar():
     """每个用例前后清空日历表。

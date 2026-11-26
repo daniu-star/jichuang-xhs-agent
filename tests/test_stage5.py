@@ -20,6 +20,8 @@ from app.services import agent, behavior, content_gate, publishing
 from app.services.publisher import get_publish_session
 from sandbox import wait_status
 
+pytestmark = pytest.mark.usefixtures("clean_publish_state")
+
 TERMINAL = set(content_gate.FINISHED_SESSION_STATUSES)
 
 
