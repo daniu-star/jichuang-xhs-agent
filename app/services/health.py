@@ -3,7 +3,7 @@
 对应任务书 4.1 P0-01 与 7.V2-0-01。设计原则：
 
 - 存活（liveness）只证明进程、Python 与 FastAPI 能响应，不触碰数据库和外部依赖；
-- 就绪（readiness）按能力分别判定：database / knowledge / schema / spider / publisher / ops_gate；
+- 就绪（readiness）按能力分别判定：database/knowledge/schema/spider/publisher/publish_accounts/ops_gate；
 - 三态取值 ready / degraded / not_ready；真实采集或真实发布未就绪时，整体 status
   绝不会是 ready，更不会返回笼统的 ok；
 - `/api/ops/gate` 的 insufficient（证据不足）在健康视图里是 not_ready，不得被转换成通过；
@@ -26,7 +26,7 @@ from typing import Any, Callable
 from app.config import settings
 from app.connectors.spider_xhs import spider_xhs
 from app.db import SCHEMA_VERSION, connect, schema_version
-from app.services import ops
+from app.services import ops, publish_accounts
 from app.services.engagement import analysis_health
 from app.services.publisher import publisher_health
 from app.services.rag import rag_service
@@ -50,10 +50,12 @@ COMPONENT_ORDER: tuple[str, ...] = (
     "schema",
     "spider",
     "publisher",
+    # R14：可发布账号与 Cookie 就绪度；账号可后配，缺账号只 degraded 不 not_ready。
+    "publish_accounts",
     "ops_gate",
     "local_guard",
     # R12：启动门禁结论（与 scripts/preflight.py --block-on-fail 同一套判定）。
-    # 放在最后：它是对前 7 项的综合推断，不是新的外部依赖探测。
+    # 放在最后：它是对前面各项的综合推断，不是新的外部依赖探测。
     "preflight",
 )
 
@@ -123,6 +125,42 @@ def probe_spider() -> dict[str, Any]:
 def probe_publisher() -> dict[str, Any]:
     """探针：Playwright、发布开关与 Creator Cookie。"""
     return publisher_health()
+
+
+def probe_publish_accounts() -> dict[str, Any]:
+    """探针：可发布账号数与 Cookie 就绪数（只计数，不含昵称/路径/Cookie 值）。
+
+    空列表要区分「没配置」与「读失败」：list_accounts() 会静默吞掉读错误，所以
+    索引存在却读不出账号时必须记日志并返回 unknown，不能冒充 missing。
+    """
+    try:
+        items = publish_accounts.list_accounts()
+    except Exception as exc:  # noqa: BLE001 - 探测异常转结构化 unknown，health 不能 500
+        LOGGER.warning("发布账号探测失败：%s", type(exc).__name__, exc_info=True)
+        return {"status": "unknown", "accounts": 0, "ready": 0}
+    if not items:
+        try:
+            index_exists = (publish_accounts._root() / "index.json").exists()
+        except OSError as exc:
+            LOGGER.warning("发布账号索引状态不可读：%s", type(exc).__name__, exc_info=True)
+            return {"status": "unknown", "accounts": 0, "ready": 0}
+        if index_exists:
+            LOGGER.warning("发布账号索引存在但无法解析，健康状态降级为 unknown")
+            return {"status": "unknown", "accounts": 0, "ready": 0}
+        return {"status": "missing", "accounts": 0, "ready": 0}
+    publish_items = [
+        item
+        for item in items
+        if isinstance(item, dict)
+        and publish_accounts.ROLE_PUBLISH in (item.get("roles") or [])
+    ]
+    ready = 0
+    for item in publish_items:
+        try:
+            ready += bool(publish_accounts.load_cookie_items(str(item.get("key") or "")))
+        except Exception as exc:  # noqa: BLE001 - 单账号失败只算未就绪
+            LOGGER.warning("发布账号 Cookie 读取失败：%s", type(exc).__name__, exc_info=True)
+    return {"status": "ok" if ready else "degraded", "accounts": len(publish_items), "ready": ready}
 
 
 def probe_web_models() -> dict[str, Any]:
@@ -199,6 +237,10 @@ def _collect() -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
             "sandbox": settings.sandbox_publish,
             "base_url": settings.publish_base_url,
         },
+    )
+    values["publish_accounts"], errors["publish_accounts"] = _probe(
+        "publish_accounts", probe_publish_accounts,
+        {"status": "unknown", "accounts": 0, "ready": 0},
     )
     values["web_models"], errors["web_models"] = _probe(
         "web_models",
@@ -368,6 +410,32 @@ def _publisher_component(value: dict[str, Any], error: str) -> dict[str, Any]:
     )
 
 
+def _publish_accounts_component(value: dict[str, Any], error: str) -> dict[str, Any]:
+    """可发布账号组件：只暴露状态与计数；``ready`` 是就绪账号数，不是布尔值。"""
+    status = str(value.get("status") or "unknown")
+    accounts = int(value.get("accounts") or 0)
+    ready = int(value.get("ready") or 0)
+    if error:
+        reason = f"发布账号探测异常：{error}"
+    elif status == "ok":
+        reason = f"可发布账号 {accounts} 个，Cookie 就绪 {ready} 个"
+    elif status == "missing":
+        reason = "尚未配置可发布账号（不影响其他能力，配置后自动恢复）"
+    elif status == "degraded" and accounts and not ready:
+        reason = f"可发布账号 {accounts} 个，但 Cookie 均未就绪（需重新扫码登录）"
+    elif status == "degraded":
+        reason = "没有可发布角色的账号，发布前需先扫码登录"
+    else:
+        reason = "发布账号状态未知（账号索引不可读）"
+    return {
+        "state": READY if status == "ok" and not error else DEGRADED,
+        "reason": reason,
+        "status": status,
+        "accounts": accounts,
+        "ready": ready,
+    }
+
+
 def _ops_gate_component(value: dict[str, Any], error: str) -> dict[str, Any]:
     if error:
         return _component(NOT_READY, f"运营门禁探测异常：{error}")
@@ -453,6 +521,9 @@ def _components(
         "schema": _schema_component(values["schema"], errors["schema"]),
         "spider": spider,
         "publisher": _publisher_component(values["publisher"], errors["publisher"]),
+        "publish_accounts": _publish_accounts_component(
+            values["publish_accounts"], errors["publish_accounts"]
+        ),
         "ops_gate": _ops_gate_component(values["ops_gate"], errors["ops_gate"]),
         # 本机防护策略（security.md §5）：不是外部依赖探测，而是"防护是否真的生效"。
         # 绑到 0.0.0.0 时本层整体放行，必须在 ready 里降级可见，而不是只躺在日志里。

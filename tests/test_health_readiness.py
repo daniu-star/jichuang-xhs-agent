@@ -70,6 +70,11 @@ def _ready_probes(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         health,
+        "probe_publish_accounts",
+        lambda: {"status": "ok", "accounts": 2, "ready": 2},
+    )
+    monkeypatch.setattr(
+        health,
         "probe_web_models",
         lambda: {"enabled": True, "playwright_installed": True, "providers": {}},
     )
@@ -135,6 +140,8 @@ def test_health_keeps_legacy_fields_and_adds_new_ones():
         "schema",
         "spider",
         "publisher",
+        # R14：可发布账号与 Cookie 就绪度（只给计数与状态枚举）。
+        "publish_accounts",
         "ops_gate",
         # R3：本机防护策略作为第 7 个组件暴露，degraded 时进 blocking_reasons
         "local_guard",
@@ -461,3 +468,79 @@ def test_health_exposes_credential_source_from_dpapi_file(monkeypatch, tmp_path)
     assert payload["credential_source"] == "dpapi"
     assert payload["credentials"]["encryption_available"] is True
     assert "warning" not in payload["credentials"]
+
+
+def test_publish_accounts_component_reports_counts_without_credentials(monkeypatch):
+    """R14：可发布账号组件只给计数，不露昵称/路径/Cookie；非发布角色不算账号。"""
+    from app.services import publish_accounts
+
+    monkeypatch.setattr(
+        publish_accounts,
+        "list_accounts",
+        lambda: [
+            {"key": "browser-a", "display_name": "昵称 A", "roles": ["publish"]},
+            {"key": "browser-b", "display_name": "昵称 B", "roles": ["publish"]},
+            {"key": "browser-c", "display_name": "昵称 C", "roles": ["collection"]},
+        ],
+    )
+    monkeypatch.setattr(
+        publish_accounts,
+        "load_cookie_items",
+        lambda key: [{"name": "a1", "value": "cookie-secret"}] if key != "browser-b" else [],
+    )
+
+    probe = health.probe_publish_accounts()
+
+    assert probe == {"status": "ok", "accounts": 2, "ready": 1}
+    component = health._publish_accounts_component(probe, "")
+    assert component["state"] == "ready"
+    assert component["accounts"] == 2 and component["ready"] == 1
+    rendered = repr(component)
+    assert "昵称" not in rendered
+    assert "browser-a" not in rendered
+    assert "cookie-secret" not in rendered
+
+    # 只有采集角色账号时，可发布账号为 0 → degraded（不是 missing：账号是存在的）
+    monkeypatch.setattr(
+        publish_accounts,
+        "list_accounts",
+        lambda: [{"key": "browser-c", "display_name": "昵称 C", "roles": ["collection"]}],
+    )
+    probe = health.probe_publish_accounts()
+    assert probe == {"status": "degraded", "accounts": 0, "ready": 0}
+    assert health._publish_accounts_component(probe, "")["state"] == "degraded"
+
+
+def test_publish_accounts_missing_is_degraded_not_not_ready(monkeypatch, tmp_path):
+    """缺账号是可后配的状态：组件 degraded，整体只降级、不判 not_ready。"""
+    from app.services import publish_accounts
+
+    monkeypatch.setattr(publish_accounts, "list_accounts", lambda: [])
+    monkeypatch.setattr(publish_accounts, "_root", lambda: tmp_path)
+
+    probe = health.probe_publish_accounts()
+
+    assert probe == {"status": "missing", "accounts": 0, "ready": 0}
+    component = health._publish_accounts_component(probe, "")
+    assert component["state"] == "degraded"
+    assert component["state"] != "not_ready"
+
+
+def test_publish_accounts_read_failure_is_unknown_and_logged(
+    monkeypatch, tmp_path, caplog
+):
+    """索引存在却读不出来是读失败：记 WARNING、状态 unknown，且不泄漏路径。"""
+    from app.services import publish_accounts
+
+    (tmp_path / "index.json").write_text("{broken", encoding="utf-8")
+    monkeypatch.setattr(publish_accounts, "list_accounts", lambda: [])
+    monkeypatch.setattr(publish_accounts, "_root", lambda: tmp_path)
+
+    with caplog.at_level("WARNING", logger="app.services.health"):
+        probe = health.probe_publish_accounts()
+
+    assert probe == {"status": "unknown", "accounts": 0, "ready": 0}
+    assert "发布账号" in caplog.text
+    component = health._publish_accounts_component(probe, "")
+    assert component["state"] == "degraded"
+    assert str(tmp_path) not in component["reason"]
