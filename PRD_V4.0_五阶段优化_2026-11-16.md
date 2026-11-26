@@ -4,7 +4,7 @@
 > 版本：V4.0  
 > 日期：2026-11-16  
 > 适用产品：即创 · 小红书自主化运营平台  
-> 当前代码基线：`9cbe79b`（R13 收尾提交：`app/db.py` 1654→181、`app/services/accounts.py` 1605→198、`app/services/publishing.py` 1415→193 三处拆分；schema 29；发布运行时 48 例离线直测；工作树 clean）；schema **29**（R13 已落地：移除 `content_assets.has_ai_label` 列；本机真实库已完成 28→29 迁移与前后比对，迁移前备份 `data/backups/pre-migration-20261124-111919/`）；用例 **973**（`pytest -q --timeout=600` 串行全量 973 passed / 0 failed，620.33s；并行 `-n 4 --dist loadscope` 973 passed，308.48s / 384.22s）；路由 **153**（GET 74 + 写 79）；写路由 **79**（访问控制覆盖 79/79）；敏感规则 **33**。基线随每次发布更新。  
+> 当前代码基线：`b7fdaa9`（R14 收尾提交：宽泛异常失去声化，全仓 silent 65→3、关键路径 0、边界层显式白名单；R14 工作树另含文档提交）；schema **29**（R13 已落地：移除 `content_assets.has_ai_label` 列；本机真实库已完成 28→29 迁移与前后比对，迁移前备份 `data/backups/pre-migration-20261124-111919/`）；用例 **986**（`pytest tests --collect-only -q` 在冻结树实测；本轮测试运行证据由 qa 的 A1–A4 独立覆盖，A1：985 passed + 1 transient failed = 986；上次全量记录为 R13 的 973 passed / 0 failed，620.33s）；路由 **153**（GET 74 + 写 79）；写路由 **79**（访问控制覆盖 79/79）；敏感规则 **33**；宽泛异常 **177**（silent 3 / annotated 46，`scripts/audit_broad_except.py` 实测）。基线随每次发布更新。  
 > 基线口径：HEAD / 未提交数 / `SCHEMA_VERSION` / 用例数均按发布时实测填写，基线随每次发布更新。  
 > 本文范围：只定义问题、目标、五阶段需求、验收标准与排期；不包含本轮代码改动。
 

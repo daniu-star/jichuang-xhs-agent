@@ -197,6 +197,16 @@ vendor/Spider_XHS/   独立上游仓库
 运营SOP/              采集、观察、发布、异常处理与复盘模板
 ```
 
+### 服务端模块划分（R14 拆分后实测）
+
+后端在 R14 按域拆分：入口模块保留为**再导出 shim**，实现移入同名 `*_ops/` 包，调用方的导入路径不变。
+
+- `app/services/*_ops/`：11 个（accounts / agent / behavior / collection / content_gate / engagement / ops / publisher / publishing / scheduler / trends）
+- `app/connectors/spider_ops/`、`scripts/doctor_ops/`、`scripts/migrate_cookies_ops/`
+- 例：`app/services/ops.py` 现为 112 行再导出 shim，实现按职责在 `app/services/ops_ops/{checkpoints,reports,weekly,gate,jobs,...}.py`
+
+规模（R14 拆分后实测）：`app/` + `scripts/` 下最大 py 文件 **796 行**（`app/services/visual_summary.py`），**无 >800 行的业务代码文件**；拆分前最大为 `app/services/ops.py` 1321 行。
+
 ## 验证
 
 ```powershell
@@ -403,7 +413,8 @@ python scripts\migrate_cookies.py --restore-latest   # 需要回滚时执行（�
 - 判据：`classification=profile_in_use`；底层是 Chromium `exitCode=21`（`CHROME_RESULT_CODE_PROFILE_IN_USE`），通常是同账号上一场发布会话仍持有 `browser-profile`。
 - 产品行为：在**累计最多 15s** 的等待窗口内轮询 profile 锁释放（每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。（常量：`LAUNCH_PROFILE_IN_USE_ATTEMPTS=3`、`LAUNCH_PROFILE_WAIT_SECONDS=15.0`、`LAUNCH_PROFILE_WAIT_POLL_SECONDS=0.5`。）
 - 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
-- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复。R12 收尾提交 `61f4009`（UI 脚手架退出时还原被改写的全局 settings，并行 flake 定因）之后 R13 收尾（`9cbe79b`：db / accounts / publishing 三处拆分 + schema 29 + 新增 48 例发布运行时直测）实测：串行全量 **973 passed / 0 failed**（`pytest -q --timeout=600`，620.33s；另一路分段复跑 `961 passed` + `tests/ui 12 passed`，590.21s + 65.95s）；并行 `pytest -n 4 --dist loadscope` 两段全绿（`973 passed in 308.48s` 与 `384.22s`，证据 `/d/tmp/qa_r13_parallel2.log` + `.xml`）。曾观察到一次 playwright 同步栈卡死，**未取得独立定因、修复后未复现**；但不代表启动失败不会再发生。
+- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复，**不代表启动失败不会再发生**。R14 冻结（`b7fdaa9`，B 维宽泛异常失去声化）后 `pytest tests --collect-only -q` 实测 **986 例**；本轮测试运行证据由 qa 的 A1–A4 独立覆盖（A1：985 passed + 1 transient failed = 986，与收集数一致），此处不重复贴全量耗时。历史记录：R13 收尾（`9cbe79b`）串行全量 973 passed / 0 failed（620.33s）、并行 `-n 4` 两段全绿（308.48s / 384.22s，证据 `/d/tmp/qa_r13_parallel2.log` + `.xml`）。曾观察到一次 playwright 同步栈卡死，**未取得独立定因、修复后未复现**。
+- 异常处理口径（B 维，实测）：`python scripts/audit_broad_except.py` 输出 **总数 177 / silent 3 / annotated 46 / handled（未标注）128**；关键路径 silent 0，边界层为显式白名单（`app/services/error_logging.py`）。
 
 **2. 其它启动失败**
 
