@@ -130,8 +130,17 @@ def publish_recovery_list(
 
 
 def _recovery_error(exc: recovery_executor.RecoveryError) -> JSONResponse:
-    """把执行器受控异常转成带 error_type/next_action 的 JSON（而不是笼统 500）。"""
-    content = {"detail": str(exc), "error_type": exc.error_type}
+    """把执行器受控异常转成带 error_type/next_action 的 JSON（而不是笼统 500）。
+
+    R14：受控异常的消息里可能拼着底层异常原文（执行器用 ``f"{type}: {exc}"``
+    包装过），这里再过一道 ``client_error_text``：只放行短中文领域消息，
+    其余给固定文案；``error_type``/``next_action`` 契约不变。
+    """
+    LOGGER.warning("回收执行失败：%s", type(exc).__name__, exc_info=exc)
+    content = {
+        "detail": client_error_text(exc) or "回收执行失败（详情见服务端日志）",
+        "error_type": exc.error_type,
+    }
     if exc.next_action:
         content["next_action"] = exc.next_action
     if exc.retry_after_seconds:
@@ -162,12 +171,18 @@ def publish_recovery_skip(
     except publishing.RecoveryStateError as exc:
         return JSONResponse(
             status_code=409,
-            content={"detail": str(exc), "error_type": "terminal_state"},
+            content={
+                "detail": client_error_text(exc) or "当前状态不允许该操作（详情见服务端日志）",
+                "error_type": "terminal_state",
+            },
         )
     except ValueError as exc:
         return JSONResponse(
             status_code=400,
-            content={"detail": str(exc), "error_type": "invalid_request"},
+            content={
+                "detail": client_error_text(exc) or "请求参数不合法（详情见服务端日志）",
+                "error_type": "invalid_request",
+            },
         )
 
 

@@ -304,7 +304,10 @@ def test_database_probe_failure_is_not_ready(monkeypatch):
     assert payload["status"] == "not_ready"
     component = payload["components"]["database"]
     assert component["state"] == "not_ready"
-    assert "disk I/O error" in component["reason"]
+    # R14：探针 reason 只保留异常类型名（原文可能含库路径/SQL，只进日志）。
+    # 断言强度不降：从「原文出现」改为「类型出现 + 原文不得出现」。
+    assert "RuntimeError" in component["reason"]
+    assert "disk I/O error" not in component["reason"]
 
 
 def test_knowledge_missing_marks_overall_not_ready(monkeypatch):

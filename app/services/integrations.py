@@ -329,7 +329,9 @@ def _post_json(
             f"模型服务返回 HTTP {exc.code}：{detail or exc.reason}"
         ) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise IntegrationError(f"模型服务连接失败：{exc}") from exc
+        # R14：异常原文可能含本机路径/目标 URL/代理配置，对外只给类型名，原文进日志。
+        LOGGER.warning("模型服务连接失败：%s", type(exc).__name__, exc_info=True)
+        raise IntegrationError(f"模型服务连接失败：{type(exc).__name__}") from exc
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError as exc:
@@ -554,7 +556,9 @@ def _download(url: str) -> bytes:
         with urllib.request.urlopen(url, timeout=DEFAULT_TIMEOUT) as response:
             raw = response.read(MAX_IMAGE_BYTES + 1)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise IntegrationError(f"下载生成图片失败：{exc}") from exc
+        # R14：同上，URL/本机路径不外发。
+        LOGGER.warning("下载生成图片失败：%s", type(exc).__name__, exc_info=True)
+        raise IntegrationError(f"下载生成图片失败：{type(exc).__name__}") from exc
     if len(raw) > MAX_IMAGE_BYTES:
         raise IntegrationError("生成的图片超过 12MB，已拒绝写入")
     return raw
@@ -692,7 +696,9 @@ def save_creator_cookie(raw: str) -> dict[str, Any]:
         # 绝不降级写明文。
         secret_store.write_secret_text(CREATOR_COOKIE_FILE, cookie)
     except secret_store.SecretStoreError as exc:
-        raise IntegrationError(f"创作者 Cookie 加密保存失败：{exc}") from exc
+        # R14：DPAPI/路径错误原文不外发，只给类型名。
+        LOGGER.warning("创作者 Cookie 加密保存失败：%s", type(exc).__name__, exc_info=True)
+        raise IntegrationError(f"创作者 Cookie 加密保存失败：{type(exc).__name__}") from exc
     return creator_status()
 
 

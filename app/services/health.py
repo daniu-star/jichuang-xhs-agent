@@ -93,11 +93,13 @@ def probe_database() -> dict[str, Any]:
                 ).fetchone()[0]
             )
     except sqlite3.Error as exc:
+        # R14：sqlite 原文可能含数据库绝对路径/表名，只给类型名，原文进日志。
+        LOGGER.warning("数据库探测失败：%s", type(exc).__name__, exc_info=True)
         return {
             "ok": False,
             "path": str(path),
             "tables": 0,
-            "reason": f"数据库不可读写：{exc}",
+            "reason": f"数据库不可读写：{type(exc).__name__}",
         }
     return {"ok": True, "path": str(path), "tables": tables, "reason": "SQLite 可读写"}
 
@@ -146,7 +148,7 @@ def _probe(
     """执行单个探针。
 
     探针失败必须转成结构化原因：健康接口本身不能 500，也不能把异常吞成“ok”。
-    异常会写日志并原文返回，由调用方放进组件 reason。
+    异常原文只进日志；返回给前端的 reason 只保留异常类型名（不含路径/SQL/参数）。
     """
     try:
         value = fn()
@@ -155,7 +157,7 @@ def _probe(
         return value, ""
     except Exception as exc:  # noqa: BLE001 - 探针失败要转成结构化原因而不是 500
         LOGGER.exception("健康探测失败：%s", label)
-        return dict(fallback), f"{type(exc).__name__}: {exc}"
+        return dict(fallback), f"{type(exc).__name__}"
 
 
 def _collect() -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
@@ -272,9 +274,11 @@ def _schema_component(value: dict[str, Any], error: str) -> dict[str, Any]:
         current_version = int(current)
         target_version = int(target)
     except (TypeError, ValueError) as exc:
+        # R14：current/target 由数据库读出，原始值也不回显（只给类型名）。
+        LOGGER.warning("结构版本不可解析：%s", type(exc).__name__, exc_info=True)
         return _component(
             NOT_READY,
-            f"迁移版本不可解析：{exc}",
+            f"迁移版本不可解析：{type(exc).__name__}",
             current=current,
             target=target,
         )

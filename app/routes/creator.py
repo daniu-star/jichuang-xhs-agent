@@ -94,11 +94,13 @@ def creator_overview(refresh: bool = Query(default=False)):
         data = xhs_creator.fetch_overview(force=refresh)
         return {**status, **data, "items": data.get("notes", [])}
     except Exception as exc:  # noqa: BLE001 - 外部登录态/接口错误需可读返回
+        # R14：连接器异常原文可能含 URL/本机路径/Cookie 文件位置，只回读文案。
+        LOGGER.warning("创作者数据读取失败：%s", type(exc).__name__, exc_info=True)
         return {
             **status,
             "status": "error",
             "metrics": None,
             "items": [],
-            "message": str(exc),
+            "message": client_error_text(exc) or "创作者数据读取失败（详情见服务端日志）",
             "note": "创作者 Cookie 已配置，但本次读取失败；不展示推测数据。",
         }

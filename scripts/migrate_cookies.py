@@ -53,6 +53,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -75,57 +76,52 @@ for stream in (sys.stdout, sys.stderr):
 from app import config  # noqa: E402
 from app.services import publish_accounts, secret_store  # noqa: E402
 
-PLAINTEXT = "plaintext"
-ENCRYPTED = "encrypted"
-PROTECTED_BASE64 = "protected-base64"  # 非 Windows 的 base64 直通：不是加密
-EMPTY = "empty"
-UNREADABLE = "unreadable"
-UNKNOWN = "unknown"
+# R14：备份/封套/ACL/输出拆到 `scripts/migrate_cookies_ops/`（主文件从 850+ 行收到 ≤800）。
+# 这里按原名再导出：测试与外部脚本继续 `mc.create_backup(...)` 即可，调用面不变。
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-# R5 可逆性：--apply 前强制备份；备份目录固定放在数据目录下，避免散落。
-BACKUP_DIRNAME = "credential_backups"
-MANIFEST_FILENAME = "backup-manifest.json"
-BACKUP_FORMAT = "jichuang-credential-backup/1"
-# R13：备份文件也是凭证副本，不能明文躺在 data/ 下。备份内容一律装进 DPAPI 封套，
-# manifest 里的 sha256 仍记「被封字节」的摘要，restore 先按摘要校验再解密回写。
-BACKUP_SEAL_FORMAT = "jichuang-credential-backup-seal/1"
+from migrate_cookies_ops.acl import LOGGER, _tighten_acl  # noqa: E402,F401
+from migrate_cookies_ops.backup import (  # noqa: E402,F401
+    BACKUP_DIRNAME,
+    BACKUP_FORMAT,
+    BACKUP_SEAL_FORMAT,
+    MANIFEST_FIELDS,
+    MANIFEST_FILENAME,
+    _backup_relative,
+    _backup_root,
+    _is_sealed_bytes,
+    _latest_backup_dir,
+    _restore_target,
+    _seal_backup_bytes,
+    _sha256,
+    _unseal_backup_bytes,
+    _write_bytes_atomic,
+    _write_json_atomic,
+    create_backup,
+    restore_backup,
+    seal_existing_backups,
+)
+from migrate_cookies_ops.models import (  # noqa: E402,F401
+    EMPTY,
+    ENCRYPTED,
+    PLAINTEXT,
+    PROTECTED_BASE64,
+    UNKNOWN,
+    UNREADABLE,
+    FileReport,
+    Summary,
+)
+from migrate_cookies_ops.reporting import _render_restore, render  # noqa: E402,F401
 
 
-@dataclass
-class FileReport:
-    path: str
-    kind: str
-    state: str
-    count: int = 0
-    action: str = "none"
-    note: str = ""
-    error: str = ""
-    after_state: str = ""
-    after_count: int = 0
-
-    @property
-    def is_plaintext(self) -> bool:
-        return self.state in {PLAINTEXT, PROTECTED_BASE64}
 
 
-@dataclass
-class Summary:
-    files: list[FileReport] = field(default_factory=list)
-    env_sources: list[str] = field(default_factory=list)
-    backup_dir: str = ""
-    backup_count: int = 0
-    backup_errors: list[str] = field(default_factory=list)
-    before_plaintext: int = 0
-    after_plaintext: int = 0
-    encrypted_count: int = 0
 
-    @property
-    def plaintext_files(self) -> list[FileReport]:
-        return [item for item in self.files if item.is_plaintext]
 
-    @property
-    def failed(self) -> list[FileReport]:
-        return [item for item in self.files if item.action == "failed"]
+
+
 
 
 ENV_CREDENTIAL_KEYS = (
@@ -282,320 +278,38 @@ def migrate(report: FileReport, *, tighten_acl: bool) -> FileReport:
         report.action = "encrypted"
 
     if tighten_acl:
-        _tighten_acl(path)
+        # R14：把 ok/detail/returncode 带回家，由 render() 输出；失败只 WARNING。
+        report.acl_status = _tighten_acl(path)
     return report
 
 
-def _tighten_acl(path: Path) -> None:
-    """去掉继承权限，只留当前用户（Windows）；其它平台改 0600。"""
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ["icacls", str(path), "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        return
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
-def _seal_backup_bytes(data: bytes) -> bytes:
-    """把备份内容封成 DPAPI 密文封套（备份同样不允许明文落盘）。
-
-    没有真加密能力时抛 `SecretStoreError` —— 让 `create_backup` 记为备份失败，
-    调用方随即中止迁移、不写任何凭证文件（fail-closed）。
-    """
-    if not secret_store.protection_available():
-        raise secret_store.SecretStoreError(secret_store.protection_unavailable_reason())
-    encoded = base64.b64encode(data).decode("ascii")
-    sealed = secret_store.protect(encoded)
-    if not sealed or not sealed.startswith(secret_store.PREFIX):
-        raise secret_store.SecretStoreError("DPAPI 未返回密文，拒绝写明文备份")
-    envelope = {
-        "format": BACKUP_SEAL_FORMAT,
-        "sealed": True,
-        "protected": sealed,
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "size": len(data),
-    }
-    return json.dumps(envelope, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-def _is_sealed_bytes(raw: bytes) -> bool:
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    return isinstance(payload, dict) and payload.get("format") == BACKUP_SEAL_FORMAT
 
 
-def _unseal_backup_bytes(raw: bytes) -> bytes:
-    """解开封套；历史明文备份（无封套）原样返回，保持可回滚。"""
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return raw
-    if not isinstance(payload, dict) or payload.get("format") != BACKUP_SEAL_FORMAT:
-        return raw
-    protected = payload.get("protected")
-    if not isinstance(protected, str) or not protected:
-        raise ValueError("备份封套缺少 protected 字段")
-    encoded = secret_store.unprotect(protected)
-    if not encoded:
-        raise ValueError("备份解密失败（DPAPI 不可用，或备份来自其他用户/机器）")
-    try:
-        data = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValueError(f"备份封套内容不是合法 base64：{type(exc).__name__}") from exc
-    expected = str(payload.get("sha256") or "")
-    if expected and hashlib.sha256(data).hexdigest() != expected:
-        raise ValueError("备份解封后 SHA256 与封套记录不一致")
-    return data
 
 
-def _backup_relative(path: Path, data_dir: Path) -> Path:
-    """备份内相对路径：data 目录内保结构；仓库根部文件放 `_root/`；其余放 `_external/`。"""
-    try:
-        return path.resolve().relative_to(data_dir.resolve())
-    except ValueError:
-        pass
-    try:
-        return Path("_root") / path.resolve().relative_to(ROOT.resolve())
-    except ValueError:
-        pass
-    tail = hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
-    return Path("_external") / f"{tail}-{path.name}"
 
 
-def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
 
 
-def _write_bytes_atomic(path: Path, content: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        try:
-            os.chmod(path, 0o666)  # Windows：写位存在即清掉只读属性
-        except OSError:
-            pass
-    tmp = path.with_name(path.name + f".restore-{os.getpid()}.tmp")
-    tmp.write_bytes(content)
-    os.replace(tmp, path)
 
 
-def _backup_root(data_dir: Path) -> Path:
-    return data_dir / BACKUP_DIRNAME
 
 
-def create_backup(targets: list[FileReport], *, data_dir: Path) -> tuple[str, int, list[str]]:
-    """`--apply` 前备份所有将被重写的文件；返回（备份目录，成功数，失败清单）。
-
-    任一文件备份失败时调用方必须中止迁移、不写任何凭证文件。
-    """
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    backup_dir = _backup_root(data_dir) / stamp
-    try:
-        backup_dir.mkdir(parents=True, exist_ok=False)
-    except OSError as exc:
-        return str(backup_dir), 0, [f"{backup_dir}: {type(exc).__name__}: {exc}"]
-    entries: list[dict[str, Any]] = []
-    errors: list[str] = []
-    for report in targets:
-        source = Path(report.path)
-        relative = _backup_relative(source, data_dir)
-        destination = backup_dir / relative
-        try:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            # 备份内容一律封套后落盘：data/ 下不允许出现明文凭证副本。
-            original = source.read_bytes()
-            sealed = _seal_backup_bytes(original)
-            destination.write_bytes(sealed)
-            entries.append(
-                {
-                    "original": str(source.resolve()),
-                    "relative": str(relative),
-                    "sha256": hashlib.sha256(original).hexdigest(),
-                    "size": len(original),
-                    "sealed": True,
-                    "kind": report.kind,
-                    "state": report.state,
-                    "count": report.count,
-                }
-            )
-        except (OSError, secret_store.SecretStoreError) as exc:
-            errors.append(f"{source}: {type(exc).__name__}: {exc}")
-    try:
-        _write_json_atomic(
-            backup_dir / MANIFEST_FILENAME,
-            {
-                "format": BACKUP_FORMAT,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "data_dir": str(data_dir.resolve()),
-                "files": entries,
-            },
-        )
-    except OSError as exc:
-        errors.append(f"{backup_dir / MANIFEST_FILENAME}: {type(exc).__name__}: {exc}")
-    return str(backup_dir), len(entries), errors
 
 
-def _latest_backup_dir(data_dir: Path) -> Path | None:
-    root = _backup_root(data_dir)
-    if not root.is_dir():
-        return None
-    candidates = [item for item in root.iterdir() if item.is_dir() and (item / MANIFEST_FILENAME).is_file()]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda item: item.name)
 
 
-def _restore_target(entry: dict[str, Any], *, data_dir: Path) -> Path:
-    relative = str(entry.get("relative") or "")
-    if relative and not relative.startswith(("_root/", "_root\\", "_external/", "_external\\")):
-        return data_dir / relative
-    original = str(entry.get("original") or "")
-    if not original:
-        raise ValueError("manifest 缺少 original/relative")
-    return Path(original)
 
 
-def restore_backup(backup_dir: Path, *, data_dir: Path, dry_run: bool) -> dict[str, Any]:
-    """校验 manifest 与备份 SHA256 后回写；逐文件失败不中断，整体结果可判定。"""
-    manifest_path = backup_dir / MANIFEST_FILENAME
-    result: dict[str, Any] = {
-        "ok": False,
-        "backup_dir": str(backup_dir),
-        "dry_run": dry_run,
-        "restored": [],
-        "failed": [],
-        "total": 0,
-    }
-    if not manifest_path.is_file():
-        result["error"] = f"找不到备份清单：{manifest_path}"
-        return result
-    try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        result["error"] = f"备份清单不可读：{type(exc).__name__}: {exc}"
-        return result
-    entries = payload.get("files")
-    if not isinstance(entries, list):
-        result["error"] = "备份清单缺少 files 列表"
-        return result
-    result["total"] = len(entries)
-    for entry in entries:
-        if not isinstance(entry, dict):
-            result["failed"].append({"path": str(entry), "error": "manifest 条目不是对象"})
-            continue
-        relative = str(entry.get("relative") or "")
-        expected = str(entry.get("sha256") or "")
-        backup_file = backup_dir / relative
-        try:
-            if not relative:
-                raise ValueError("manifest 缺少 relative")
-            if not backup_file.is_file():
-                raise FileNotFoundError(str(backup_file))
-            payload = _unseal_backup_bytes(backup_file.read_bytes())
-            actual_payload = hashlib.sha256(payload).hexdigest()
-            if expected and actual_payload != expected:
-                raise ValueError(
-                    f"备份文件校验和不匹配（期望 {expected[:12]}…，实际 {actual_payload[:12]}…）"
-                )
-            target = _restore_target(entry, data_dir=data_dir)
-            action = "would-restore" if dry_run else "restored"
-            if not dry_run:
-                _write_bytes_atomic(target, payload)
-                written = _sha256(target)
-                if expected and written != expected:
-                    raise ValueError(f"回写后校验和不匹配（期望 {expected[:12]}…，实际 {written[:12]}…）")
-            result["restored"].append({"path": str(target), "sha256": actual_payload, "action": action})
-        except (OSError, ValueError) as exc:
-            result["failed"].append({"path": str(backup_file), "error": f"{type(exc).__name__}: {exc}"})
-    result["ok"] = not result["failed"] and bool(result["restored"])
-    return result
 
 
-def seal_existing_backups(*, data_dir: Path, dry_run: bool) -> dict[str, Any]:
-    """把历史备份里的明文副本就地封套（幂等）。
 
-    R5 时期的备份是 `shutil.copy2` 原样复制，等于在 `data/credential_backups/`
-    里留了一份明文凭证。这里逐文件解明文 → 封套 → 校验 SHA256 → 原子替换，
-    并回写 manifest 的 `sealed`/`sha256`（sha256 记的仍是被封字节的摘要）。
-    """
-    result: dict[str, Any] = {
-        "ok": True,
-        "dry_run": dry_run,
-        "sealed": [],
-        "skipped": [],
-        "failed": [],
-        "backup_dirs": 0,
-    }
-    root = _backup_root(data_dir)
-    if not root.is_dir():
-        return result
-    for backup_dir in sorted(item for item in root.iterdir() if item.is_dir()):
-        manifest_path = backup_dir / MANIFEST_FILENAME
-        if not manifest_path.is_file():
-            continue
-        result["backup_dirs"] += 1
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            result["failed"].append({"manifest": str(manifest_path), "error": f"{type(exc).__name__}: {exc}"})
-            continue
-        entries = manifest.get("files") if isinstance(manifest, dict) else None
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            backup_file = backup_dir / str(entry.get("relative") or "")
-            try:
-                if not backup_file.is_file():
-                    raise FileNotFoundError(str(backup_file))
-                raw = backup_file.read_bytes()
-                if _is_sealed_bytes(raw):
-                    entry["sealed"] = True
-                    result["skipped"].append(str(backup_file))
-                    continue
-                digest = hashlib.sha256(raw).hexdigest()
-                entry["sha256"] = digest
-                entry["size"] = len(raw)
-                entry["sealed"] = True
-                if not dry_run:
-                    sealed = _seal_backup_bytes(raw)
-                    if _unseal_backup_bytes(sealed) != raw:
-                        raise ValueError("封套往返校验失败")
-                    _write_bytes_atomic(backup_file, sealed)
-                result["sealed"].append(str(backup_file))
-            except (OSError, ValueError, secret_store.SecretStoreError) as exc:
-                result["failed"].append({"path": str(backup_file), "error": f"{type(exc).__name__}: {exc}"})
-        if not dry_run and not result["failed"]:
-            try:
-                _write_json_atomic(manifest_path, manifest)
-            except OSError as exc:
-                result["failed"].append({"manifest": str(manifest_path), "error": f"{type(exc).__name__}: {exc}"})
-    result["ok"] = not result["failed"]
-    return result
 
 
 def run(*, apply: bool, rewrite: bool, tighten_acl: bool) -> Summary:
@@ -654,71 +368,17 @@ def run(*, apply: bool, rewrite: bool, tighten_acl: bool) -> Summary:
         for item in summary.files
         if (item.after_state or item.state) in {PLAINTEXT, PROTECTED_BASE64}
     )
+    if tighten_acl:
+        summary.acl_status = [
+            {"file": item.path, **item.acl_status}
+            for item in summary.files
+            if item.acl_status
+        ]
     return summary
 
 
-def render(summary: Summary, *, as_json: bool) -> None:
-    if as_json:
-        print(
-            json.dumps(
-                {
-                    "files": [asdict(item) for item in summary.files],
-                    "env_sources": summary.env_sources,
-                    "backup_dir": summary.backup_dir,
-                    "backup_count": summary.backup_count,
-                    "backup_errors": summary.backup_errors,
-                    "before_plaintext": summary.before_plaintext,
-                    "after_plaintext": summary.after_plaintext,
-                    "encrypted_count": summary.encrypted_count,
-                    "plaintext_files": len(summary.plaintext_files),
-                    "failed": len(summary.failed),
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return
-    print(f"扫描到 {len(summary.files)} 个凭证文件（只列路径与条数，不含任何值）")
-    for item in summary.files:
-        mark = {"would-encrypt": "→", "would-rewrite": "↻", "encrypted": "✓", "rewritten": "✓", "skipped-empty": "-", "failed": "✗", "skipped-backup-failed": "!"}.get(item.action, " ")
-        print(f"  {mark} [{item.state:16s}] {item.kind:22s} {item.path}  ({item.count} 条) {item.action}{(' → ' + item.after_state) if item.after_state else ''}{item.error and ' ' + item.error or ''}")
-    if summary.backup_dir:
-        print(f"备份目录：{summary.backup_dir}（{summary.backup_count} 个文件；含明文凭证副本，敏感）")
-    if summary.backup_errors:
-        print(f"备份失败 {len(summary.backup_errors)} 个：迁移已中止，未写任何凭证文件")
-        for error in summary.backup_errors:
-            print(f"  ✗ {error}")
-    if summary.backup_dir or summary.before_plaintext != summary.after_plaintext:
-        print(f"明文前后：{summary.before_plaintext} → {summary.after_plaintext} 个；本次加密 {summary.encrypted_count} 个")
-    if summary.failed:
-        print(f"失败清单（{len(summary.failed)} 个）：")
-        for item in summary.failed:
-            print(f"  ✗ {item.path} {item.error}")
-    plain = len(summary.plaintext_files)
-    print(f"\n明文待迁移：{plain} 个；失败：{len(summary.failed)} 个")
-    if summary.env_sources:
-        print("\n⚠ .env 里仍有明文凭证（环境变量优先级高于文件，加密不会生效）：")
-        for item in summary.env_sources:
-            print(f"  - {item}")
-        print("  处理：把该值迁移到文件后从 .env 删除对应行；本脚本不会修改 .env。")
-    if plain:
-        print("下一步：停服后执行 `python scripts/migrate_cookies.py --apply`，")
-        print("或直接启动新版本——懒迁移会在首次读取时就地加密。")
 
 
-def _render_restore(result: dict[str, Any], *, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
-    label = "RESTORE-CHECK" if result.get("dry_run") else "RESTORE"
-    print(f"[{label}] 备份目录：{result.get('backup_dir', '')}；文件 {result.get('total', 0)} 个")
-    if result.get("error"):
-        print(f"  ✗ {result['error']}")
-    for item in result.get("restored", []):
-        print(f"  ✓ {item['path']} sha256={str(item['sha256'])[:16]}… ({item['action']})")
-    for item in result.get("failed", []):
-        print(f"  ✗ {item['path']} {item['error']}")
-    print(f"成功 {len(result.get('restored', []))} 个；失败 {len(result.get('failed', []))} 个")
 
 
 def main(argv: list[str] | None = None) -> int:

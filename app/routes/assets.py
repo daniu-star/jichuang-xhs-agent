@@ -139,12 +139,14 @@ def job_images_generate(job_id: int, payload: ImageGenerateInput):
                     quality="high",
                 )
             except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮整组
+                # R14：异常原文可能含上游响应/本机路径，返回前统一收敛。
+                LOGGER.warning("单张图片生成失败：%s", type(exc).__name__, exc_info=True)
                 errors.append(
                     {
                         "index": image.get("index"),
                         "role": image.get("role"),
                         "role_label": image.get("role_label"),
-                        "error": str(exc)[:240],
+                        "error": client_error_text(exc) or "生成失败（详情见服务端日志）",
                     }
                 )
                 continue
