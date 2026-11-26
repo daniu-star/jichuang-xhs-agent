@@ -4,7 +4,7 @@
 > 版本：V4.0  
 > 日期：2026-11-16  
 > 适用产品：即创 · 小红书自主化运营平台  
-> 当前代码基线：`5075cc6`（R14 收尾提交：`b7fdaa9` 宽泛异常失去声化 65→3、`3404a5a` 把 `visual_summary.py` 压回 800 行、`5075cc6` 文档口径更正；R14 工作树另含文档提交）；schema **29**（R13 已落地：移除 `content_assets.has_ai_label` 列；本机真实库已完成 28→29 迁移与前后比对，迁移前备份 `data/backups/pre-migration-20261124-111919/`）；用例 **989**（`pytest tests --collect-only -q` 在冻结树实测；并行 `-n 4` 两轮实测 986 passed（305.06s / 336.12s，当时 collected=986；加入 `publish_accounts` 后 collected=989）；R13 的 973 passed / 620.33s 为历史记录）；路由 **153**（GET 74 + 写 79）；写路由 **79**（访问控制覆盖 79/79）；敏感规则 **33**；宽泛异常 **177**（silent 3 / annotated 46，`scripts/audit_broad_except.py` 实测）。基线随每次发布更新。  
+> 当前代码基线：`171c36d`（R16 隔离修复：新增 `clean_publish_state` 模块级清库，反序串行 977 passed / 536.16s、正向全量 989 passed / 836.39s；上一基线 `5075cc6` 为 R14 收尾）；schema **29**（R13 已落地：移除 `content_assets.has_ai_label` 列；本机真实库已完成 28→29 迁移与前后比对，迁移前备份 `data/backups/pre-migration-20261124-111919/`）；用例 **989**（`pytest tests --collect-only -q` 在冻结树实测；并行 `-n 4` 两轮实测 986 passed（305.06s / 336.12s，当时 collected=986；加入 `publish_accounts` 后 collected=989）；R13 的 973 passed / 620.33s 为历史记录）；路由 **153**（GET 74 + 写 79）；写路由 **79**（访问控制覆盖 79/79）；敏感规则 **33**；宽泛异常 **179**（silent 3 / annotated 46 / handled 130，`scripts/audit_broad_except.py` 实测）。基线随每次发布更新。  
 > 基线口径：HEAD / 未提交数 / `SCHEMA_VERSION` / 用例数均按发布时实测填写，基线随每次发布更新。  
 > 本文范围：只定义问题、目标、五阶段需求、验收标准与排期；不包含本轮代码改动。
 
