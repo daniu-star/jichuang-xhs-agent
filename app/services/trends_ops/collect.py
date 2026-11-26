@@ -6,6 +6,7 @@ from app.services import normalize
 
 from app.services.trends_ops.config import MAX_NOTES_PER_KEYWORD, SNAPSHOT_BUCKET_MINUTES
 from app.services.trends_ops.scoring import compute_trend_scores
+from app.services.error_logging import _log_suppressed_error
 
 def ingest_notes(
     run_id: str,
@@ -30,6 +31,7 @@ def ingest_notes(
                 raw, source=source, collected_at=captured_at
             )
         except Exception as exc:  # noqa: BLE001 - 单条失败不影响整批
+            _log_suppressed_error("单条笔记标准化失败", exc)
             rejected.append({"reason": str(exc), "keys": ",".join(sorted(raw)[:6])})
             continue
         if allowed_types is not None and standard["content_type"] not in allowed_types:

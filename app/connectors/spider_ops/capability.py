@@ -11,6 +11,7 @@ import urllib.request
 from app.config import settings
 from app.connectors.spider_ops.config import CONNECTOR_VERSION, NETWORK_PROBE_TIMEOUT, NETWORK_PROBE_URL, READ_ONLY_OPERATIONS, REQUIRED_COOKIE_NAMES, SPIDER_DEPENDENCIES
 from app.connectors.spider_ops.helpers import _safe_error_text, _utc_now_iso
+from app.services.error_logging import _log_suppressed_error
 
 class CapabilityMixin:
     """由 SpiderXhsAdapter 多继承混入的方法组。"""
@@ -99,6 +100,8 @@ class CapabilityMixin:
                 "proxy_mode": proxy_mode,
             }
         except Exception as exc:  # noqa: BLE001 - 探测失败必须如实返回
+            # broad-except: 边界层，网络探测边界，失败如实返回
+            _log_suppressed_error("网络连通性探测失败", exc)
             return {
                 "ok": False,
                 "error": _safe_error_text(f"{type(exc).__name__}: {exc}", 200),
@@ -119,6 +122,8 @@ class CapabilityMixin:
                 if not success:
                     raise self._error_from_response(message, stage="authenticate")
         except Exception as exc:  # noqa: BLE001 - 探测失败必须如实返回
+            # broad-except: 边界层，第三方接口/网络，失败如实返回
+            _log_suppressed_error("Cookie 登录态校验失败", exc)
             error = self._as_connector_error(exc, stage="authenticate")
             return {
                 "ok": False,

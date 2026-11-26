@@ -37,6 +37,7 @@ from app.services.agent_ops.context import (
     _recent_topic_titles,
     account_context,
 )
+from app.services.error_logging import _log_suppressed_error
 
 
 def _parse_topic_json(text: str) -> list[dict[str, Any]]:
@@ -133,6 +134,8 @@ def _generate_topics_with_llm(
         )
         items = _parse_topic_json(result["text"])
     except Exception as exc:  # noqa: BLE001 - 模型失败时保留规则兜底
+        # broad-except: 边界层，外部模型，失败回退规则兜底
+        _log_suppressed_error("LLM 选题生成失败", exc)
         return None, f"LLM 选题生成不可用：{exc}"
     cleaned: list[dict[str, Any]] = []
     seen: set[str] = set()

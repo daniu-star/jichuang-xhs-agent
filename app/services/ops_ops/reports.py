@@ -28,13 +28,15 @@ from app.services.ops_ops.common import (
 from app.services.ops_ops.checkpoints import (
     checkpoints,
 )
+from app.services.error_logging import _log_suppressed_error
 
 
 # --- 日报 ---------------------------------------------------------------
 def _target_account_snapshot() -> list[dict[str, str]]:
     try:
         rows = accounts.list_watch_targets(status="active")
-    except Exception:  # noqa: BLE001 - 账号表异常不应让日报失败
+    except Exception as exc:  # noqa: BLE001 - 账号表异常不应让日报失败
+        _log_suppressed_error("读取账号快照失败", exc)
         return []
     targets: list[dict[str, str]] = []
     for item in rows[:6]:

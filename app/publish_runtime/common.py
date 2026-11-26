@@ -191,7 +191,8 @@ ANOMALY_TEXTS: dict[str, tuple[str, ...]] = {
 def page_text(page) -> str:
     try:
         return page.evaluate("() => (document.body && document.body.innerText || '').slice(0, 4000)")
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 记账后继续（R14）
+        _log_suppressed_error('page_text', exc)
         return ""
 
 
@@ -201,8 +202,9 @@ def detect_anomaly(page) -> str:
         if page.is_closed():
             return "browser_crashed"
         url = (page.url or "").lower()
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 记账后继续（R14）
         return "browser_crashed"
+        _log_suppressed_error('detect_anomaly_url', exc)
     if "login" in url:
         return "login_expired"
     text = page_text(page)

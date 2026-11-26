@@ -41,6 +41,7 @@ from app.services.scheduler_ops.claims import (
     heartbeat,
     recover_expired,
 )
+from app.services.error_logging import _log_suppressed_error
 
 
 def _daily_state(moment: datetime) -> dict[str, Any]:
@@ -130,6 +131,8 @@ def _execute(
         if not isinstance(detail, dict):
             raise TypeError(f"运行器返回结构非法：{type(detail).__name__}")
     except Exception as exc:  # noqa: BLE001 - 任务失败必须落库，不能拖垮整轮调度
+        # broad-except: 边界层，运行器异常必须转成任务失败落库，不能拖垮整轮调度
+        _log_suppressed_error("调度任务运行失败", exc)
         failure = exc
     finally:
         stopped.set()

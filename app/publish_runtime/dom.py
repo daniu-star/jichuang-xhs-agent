@@ -150,7 +150,8 @@ def upload_images(page, images: list[str]) -> tuple[bool, int]:
         return False, 0
     try:
         target.set_input_files(files)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 记账后继续（R14）
+        _log_suppressed_error('upload_set_input_files', exc)
         return False, 0
     # 等待缩略图或数量提示出现，最多 10 秒；超时不视为成功
     deadline = time.time() + (4 if settings.sandbox_publish else 10)

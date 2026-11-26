@@ -16,6 +16,7 @@ from typing import Any
 from app.db import connect, json_dump, json_load, row_dict, utc_now
 from app.services import integrations, untrusted, visual_summary
 from app.services.agent import get_job
+from app.services.error_logging import _log_suppressed_error
 
 DIRECTION_MODEL = os.getenv(
     "JICHUANG_IMAGE_DIRECTION_MODEL", "bytedance/doubao-seed-2-0-pro"
@@ -61,7 +62,8 @@ def _copy_hash(job: dict[str, Any]) -> str:
 def _summary_context() -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         data = visual_summary.latest_summary()
-    except Exception:  # noqa: BLE001 - 视觉总结缺失不应阻断配图
+    except Exception as exc:  # noqa: BLE001 - 视觉总结缺失不应阻断配图
+        _log_suppressed_error("读取视觉总结失败", exc)
         return {}, {}
     if not isinstance(data, dict):
         return {}, {}
@@ -99,7 +101,8 @@ def _learning_text(summary: dict[str, Any]) -> str:
     prompt = ""
     try:
         prompt = visual_summary.prompt_context()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _log_suppressed_error("读取视觉总结提示失败", exc)
         prompt = ""
     if prompt:
         return prompt
@@ -376,6 +379,8 @@ def get_direction(
             brief = _llm_brief(job, summary, fallback)
             mode = "llm"
         except Exception as exc:  # noqa: BLE001 - 外部模型失败要有可读回退
+            # broad-except: 边界层，外部模型，失败回退规则 brief
+            _log_suppressed_error("LLM 配图 brief 生成失败", exc)
             mode = "rules"
             error = str(exc)[:240]
     _write_cache(job_id, brief, copy_hash, summary_run_id, mode)

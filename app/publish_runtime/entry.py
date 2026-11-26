@@ -100,7 +100,7 @@ def main(session_id: str) -> None:
         decision = circuit_decision([signal])
         try:
             url = page.url if page is not None else ""
-        except Exception:
+        except Exception:  # broad-except: 边界层，page 已关闭时读 url 必抛错，url 仅作熔断诊断字段
             url = ""
         act(
             stage,
@@ -173,6 +173,7 @@ def main(session_id: str) -> None:
                 profile_dir=profile_dir,
             )
         except Exception as exc:
+            common._log_suppressed_error('launch_browser_failed', exc)
             # 失败发生在任何发布动作之前：落完整诊断（含 Browser logs）并写可行动
             # 失败态；绝不伪装成 result_unknown，也绝不自动重试整单发布。
             _mark_launch_failed(session_dir, exc, launch_attempts)
@@ -201,7 +202,8 @@ def main(session_id: str) -> None:
                         from app.services import publish_accounts
 
                         saved_cookies = publish_accounts.load_cookie_items(saved_key)
-                    except Exception:
+                    except Exception as exc:  # noqa: BLE001 - 快照读取失败降级为无快照
+                        common._log_suppressed_error("load_saved_cookies", exc)
                         saved_cookies = []
                 if saved_cookies:
                     # 已保存账号可能和当前 Profile 里的账号不同，必须先清再注入。
@@ -407,7 +409,7 @@ def main(session_id: str) -> None:
                 # 5.2.D：页面存活巡检，崩溃时立即停止而不是空转等待
                 try:
                     closed = page.is_closed()
-                except Exception:
+                except Exception:  # broad-except: 边界层，浏览器/上下文关闭属清理边界，失败继续关下一个对象
                     closed = True
                 if closed:
                     stop_for("browser_crashed", page, stage)

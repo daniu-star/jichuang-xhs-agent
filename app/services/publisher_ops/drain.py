@@ -7,6 +7,7 @@ import asyncio
 
 from app.db import utc_now
 from app.services.publisher_ops.io import _append_cleanup_log
+from app.services.error_logging import _log_suppressed_error
 
 _DRAIN_PATCHED = False
 
@@ -30,7 +31,7 @@ def install_playwright_exit_drain() -> bool:
         return True
     try:
         from playwright.sync_api._context_manager import PlaywrightContextManager
-    except Exception as exc:  # noqa: BLE001 - 没装 Playwright 属于可预期情况
+    except ImportError as exc:  # noqa: BLE001 - 没装 Playwright 属于可预期情况
         _append_cleanup_log(
             "playwright-cleanup.jsonl",
             {"at": utc_now(), "stage": "install", "ok": False, "error": f"{type(exc).__name__}: {exc}"},
@@ -49,6 +50,8 @@ def install_playwright_exit_drain() -> bool:
                 # 空 sync 调用只为了让 Connection 的 init 任务跑完再关连接
                 playwright._sync(asyncio.sleep(0))
             except Exception as exc:  # noqa: BLE001 - 排空失败不阻断关闭，但要留痕
+                # broad-except: 边界层，Playwright 内部状态，失败不阻断关闭但要留痕
+                _log_suppressed_error("排空 Playwright 连接失败", exc)
                 _append_cleanup_log(
                     "playwright-cleanup.jsonl",
                     {

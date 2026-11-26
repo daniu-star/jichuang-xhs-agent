@@ -10,6 +10,7 @@ from app.services import account_identity, behavior, collection
 from app.services.metrics import parse_timestamp
 from app.services.accounts_ops.config import MAX_NOTES_PER_CAPTURE, PROFILE_VERSION, STATUS_ACTIVE, WatchTargetError
 from app.services.accounts_ops.targets import _author_keys, _identity_warning, _resolve_window, _write_identity, get_watch_target, list_watch_targets, pause_watch_target, resolve_identity
+from app.services.error_logging import _log_suppressed_error
 
 def due_targets(now: datetime | None = None) -> list[dict[str, Any]]:
     """按刷新频率找出到期的观察账号；manual 账号不会自动到期。"""
@@ -270,6 +271,8 @@ def collect_due_targets(
             )
             results.append({"account_id": account_id, "ok": True, "detail": outcome})
         except Exception as exc:  # noqa: BLE001 - 账号之间必须隔离
+            # broad-except: 边界层，账号之间必须隔离；失败已写行为日志与 run 记录
+            _log_suppressed_error("采集单个账号失败", exc)
             message = str(exc)
             error_type = _classify_error(message)
             behavior.log_action(

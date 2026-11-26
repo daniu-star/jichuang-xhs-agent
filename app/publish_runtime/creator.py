@@ -60,7 +60,7 @@ def creator_choose_image_tab(page) -> bool:
         target.click()
         _pause(page, 800)
         return True
-    except Exception:
+    except Exception:  # broad-except: 边界层，目标标签页可能正在跳转，点到即失败，返回 False 交上层转人工
         return False
 
 
@@ -78,13 +78,14 @@ def creator_upload_images(page, images: list[str]) -> tuple[bool, int]:
             if "image" in accept or any(ext in accept for ext in (".jpg", ".jpeg", ".png", ".webp")):
                 target = candidate
                 break
-    except Exception:
+    except Exception:  # broad-except: 边界层，Playwright 对关闭中的页面探测必然抛错，按未找到 file input 处理
         target = None
     if target is None:
         return False, 0
     try:
         target.set_input_files(files)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 记账后继续（R14）
+        _log_suppressed_error('creator_upload_set_input', exc)
         return False, 0
     # 必须等到所有图片都进入预览队列；只看到 1 张就返回会让发布按钮在
     # 其它图片仍上传/压缩时被点击，平台会静默丢弃这次提交。
@@ -120,7 +121,7 @@ def creator_fill_title(page, title: str) -> bool:
     try:
         target.fill(title[:20])
         return True
-    except Exception:
+    except Exception:  # broad-except: 边界层，填标题时节点可能被平台重渲染替换，失败由上层记录
         return False
 
 
@@ -140,7 +141,7 @@ def creator_fill_body(page, body: str) -> bool:
         target.click()
         target.fill(body)
         return True
-    except Exception:
+    except Exception:  # broad-except: 边界层，富文本编辑器节点可能被平台重建，返回 False 交上层记录
         return False
 
 
@@ -195,6 +196,7 @@ def creator_publish_state(page) -> dict[str, Any]:
             state["x"] = (quad[0] + quad[2] + quad[4] + quad[6]) / 4
             state["y"] = (quad[1] + quad[3] + quad[5] + quad[7]) / 4
     except Exception as exc:
+        _log_suppressed_error('creator_publish_button_box', exc)
         state["error"] = str(exc)[:200]
     return state
 
@@ -247,8 +249,9 @@ def creator_click_publish(page) -> bool:
         )
         _pause(page, 600)
         return True
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 记账后继续（R14）
         return False
+        _log_suppressed_error('creator_publish_click', exc)
 
 
 def _watch_publish_api(page) -> dict[str, Any]:
@@ -356,8 +359,9 @@ def _save_account_cookies(page, session_dir: Path, creator_name: str, creator_av
     """把当前浏览器登录态写到会话目录；Cookie 值不进入日志与状态文件。"""
     try:
         cookies = page.context.cookies()
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - 记账后继续（R14）
         return
+        _log_suppressed_error('creator_session_cookies', exc)
     # R2-2：会话级 Cookie 与账号级快照一样必须加密落盘（DPAPI + 0600）。
     # 加密失败时 atomic_write_cookies 抛 SecretStoreError：这里放弃本次快照并
     # 留痕，不降级成明文写盘——发布填表流程本身不受影响。

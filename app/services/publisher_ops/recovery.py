@@ -14,6 +14,8 @@ from app.services.content_gate import ACTIVE_SESSION_STATUSES
 from app.services.publisher_ops.config import PREPARE_REGISTRATION_GRACE_SECONDS, RECOVERY_LOG_FILENAME, STALE_HEARTBEAT_AGE_SECONDS, STALE_SESSION_TIMESTAMP_WINDOW_SECONDS
 from app.services.publisher_ops.io import _append_cleanup_log, _read_json_file, _seconds_since, _session_dir, _session_idle_seconds
 from app.services.publisher_ops.state import _ACTIVE_WORKERS
+import sqlite3
+from app.services.error_logging import _log_suppressed_error
 
 def _stale_evidence(
     row: dict[str, Any], *, grace_seconds: float
@@ -171,6 +173,8 @@ def recover_stale_sessions(*, reason: str = "startup", shutdown: bool = False) -
         try:
             stale, why, evidence = _stale_evidence(row, grace_seconds=grace)
         except Exception as exc:  # noqa: BLE001 - 单条判定失败不能阻断整体恢复
+            # broad-except: 边界层，单条判定失败不能阻断整体恢复（逐条隔离）
+            _log_suppressed_error("会话陈旧判定失败", exc)
             report["errors"].append(
                 {"session_id": session_id, "error": f"{type(exc).__name__}: {exc}"}
             )
@@ -183,7 +187,7 @@ def recover_stale_sessions(*, reason: str = "startup", shutdown: bool = False) -
         outcome = _recovery_outcome(session_id, str(row["status"]), why)
         try:
             applied = _apply_terminal_state(session_id, outcome)
-        except Exception as exc:  # noqa: BLE001 - 逐条记录，不能把恢复做成静默失败
+        except sqlite3.Error as exc:  # noqa: BLE001 - 逐条记录，不能把恢复做成静默失败
             report["errors"].append(
                 {"session_id": session_id, "error": f"{type(exc).__name__}: {exc}"}
             )

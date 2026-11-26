@@ -13,6 +13,7 @@ from typing import Any
 
 from app.config import settings
 from app.db import connect, json_dump, json_load, utc_now
+from app.services.error_logging import _log_suppressed_error
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_SELECTED = 18
@@ -44,7 +45,9 @@ def _image_size(path: Path) -> tuple[int, int]:
 
         with Image.open(path) as image:
             return int(image.width), int(image.height)
-    except Exception:  # noqa: BLE001 - 尺寸只用于展示，读不到不影响清单
+    except Exception as exc:  # noqa: BLE001 - 尺寸只用于展示，读不到不影响清单
+        # broad-except: 边界层，第三方 PIL（可选依赖）/坏图片，尺寸仅用于展示
+        _log_suppressed_error("读取图片尺寸失败", exc)
         return 0, 0
 
 

@@ -31,6 +31,7 @@ from app.services.engagement import analysis_health
 from app.services.publisher import publisher_health
 from app.services.rag import rag_service
 from app.services.web_models import web_model_health
+from app.services.error_logging import _log_suppressed_error
 
 LOGGER = logging.getLogger(__name__)
 
@@ -666,6 +667,7 @@ def _preflight_component(values: dict[str, dict[str, Any]]) -> dict[str, Any]:
     try:
         gate = startup_gate.from_health(values)
     except Exception as exc:  # noqa: BLE001 - 健康检查不能因为门禁自身异常而 500
+        _log_suppressed_error("启动门禁评估失败", exc)
         return _component(DEGRADED, f"启动门禁评估失败：{type(exc).__name__}")
 
     blocking = gate.get("blocking") or []

@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from app.config import settings
 from app.services import publish_accounts
+from app.services.error_logging import _log_suppressed_error
 
 LOGGER = logging.getLogger(__name__)
 
@@ -112,6 +113,8 @@ def _fetch_notes(account: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
             return [], "已发布笔记响应缺少列表"
         return [item for item in notes if isinstance(item, dict)], ""
     except Exception as exc:  # noqa: BLE001 - 明细失败不阻断账号总览
+        # broad-except: 边界层，第三方创作者中心接口，失败返回可读原因
+        _log_suppressed_error("读取已发布笔记失败", exc)
         return [], str(exc)[:160]
 
 
@@ -167,7 +170,9 @@ def _capture(account: dict[str, Any]) -> dict[str, Any]:
                 viewport={"width": 1440, "height": 960},
                 locale="zh-CN",
             )
-        except Exception:
+        except Exception as exc:
+            # broad-except: 边界层，Playwright/浏览器，失败回退无登录态上下文
+            _log_suppressed_error("持久化 profile 启动失败后改用临时上下文", exc)
             browser = pw.chromium.launch(headless=True)
             context = browser.new_context(
                 viewport={"width": 1440, "height": 960}, locale="zh-CN"
@@ -186,7 +191,9 @@ def _capture(account: dict[str, Any]) -> dict[str, Any]:
                                 "status": response.status,
                                 "body": response.json(),
                             }
-                        except Exception:  # noqa: BLE001 - 单个接口解析失败不拖垮整页
+                        except Exception as exc:  # noqa: BLE001 - 单个接口解析失败不拖垮整页
+                            # broad-except: 边界层，浏览器响应体解析，单个接口失败不拖垮整页
+                            _log_suppressed_error("解析接口响应 JSON 失败", exc)
                             captured[key] = {"status": response.status, "body": {}}
 
             page.on("response", on_response)
@@ -505,6 +512,8 @@ def get_insights(account_key: str = "", *, refresh: bool = False) -> dict[str, A
         with _CAPTURE_LOCK:
             result = _normalise(account, _capture(account))
     except Exception as exc:  # noqa: BLE001 - 登录失效/页面变化都返回可读原因
+        # broad-except: 边界层，浏览器/页面结构，失败回退快照并返回可读原因
+        _log_suppressed_error("实时读取创作者数据失败", exc)
         snapshot = _load_snapshot(key)
         if snapshot:
             stale = {

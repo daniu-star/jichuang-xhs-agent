@@ -17,6 +17,7 @@ from typing import Any
 
 from app.db import connect, json_dump, json_load, row_dict, utc_now
 from app.services import integrations, untrusted
+from app.services.error_logging import _log_suppressed_error
 
 LOGGER = logging.getLogger(__name__)
 
@@ -611,6 +612,8 @@ def run_analysis(run_id: str) -> dict[str, Any]:
                         )
                     return index, _item(signal, cover["url"], visual, image_index, image_total), local_warnings
                 except Exception as exc:  # noqa: BLE001 - 单张失败保留其余结果
+                    # broad-except: 边界层，外部模型调用，失败保留其余结果
+                    _log_suppressed_error("单张图片 VLM 分析失败", exc)
                     last_error = exc
                     if attempt < VLM_MAX_ATTEMPTS and VLM_RETRYABLE.search(str(exc)):
                         time.sleep(1.8 * attempt)
@@ -664,6 +667,8 @@ def run_analysis(run_id: str) -> dict[str, Any]:
             finished=True,
         )
     except Exception as exc:  # noqa: BLE001 - 后台任务必须留下可诊断状态
+        # broad-except: 边界层，后台任务边界，失败必须落 failed 状态
+        _log_suppressed_error("视觉总结后台任务失败", exc)
         return _update(
             run_id,
             status="failed",

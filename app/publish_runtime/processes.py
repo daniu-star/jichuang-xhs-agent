@@ -359,7 +359,7 @@ def _close_one(
     started = time.time()
     try:
         closer()
-    except Exception as exc:
+    except Exception as exc:  # broad-except: 边界层，关闭子进程属清理边界，异常路径已由 log_cleanup_action 记账
         # 看门狗可能是在 closer() 阻塞期间才触发的，必须在异常发生后再判定
         forced = bool(watchdog is not None and watchdog.forced)
         error = redact(str(exc))[:300]

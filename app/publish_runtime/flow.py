@@ -158,7 +158,7 @@ def _run_creator_flow(
         _refresh_heartbeat(session_dir, stage)
         try:
             closed = page.is_closed()
-        except Exception:
+        except Exception:  # broad-except: 边界层，同上：关闭浏览器上下文属清理边界，失败不改变发布结论
             closed = True
         if closed:
             stop_for("browser_crashed", page, "creator_wait_confirm")

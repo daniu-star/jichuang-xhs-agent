@@ -10,6 +10,7 @@ from typing import Any
 
 from app.config import settings
 from app.services.rag import RagService, rag_service
+from app.services.error_logging import _log_suppressed_error
 
 DEFAULT_CASES: list[dict[str, str]] = [
     {"query": "小红书标题怎么写才有钩子", "expect": "标题"},
@@ -47,6 +48,7 @@ def evaluate(
         try:
             result = engine.search(query, top_k=6)
         except Exception as exc:  # noqa: BLE001 - 评估需要把失败写进报告
+            _log_suppressed_error("检索评估单条失败", exc)
             details.append(
                 {"query": query, "ok": False, "reason": f"检索失败：{exc}", "sources": []}
             )

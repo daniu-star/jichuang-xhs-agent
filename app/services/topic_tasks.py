@@ -14,6 +14,7 @@ import uuid
 from typing import Any, Callable
 
 from app.services import task_runs
+from app.services.error_logging import _log_suppressed_error
 
 _LOCK = threading.Lock()
 _TASKS: dict[str, dict[str, Any]] = {}
@@ -152,6 +153,8 @@ def _run_generation(
             message=f"已生成 {len(items)} 张选题卡并完成四维初评",
         )
     except Exception as exc:  # noqa: BLE001 - 失败原因要原样交给前端
+        # broad-except: 边界层，LLM/后台任务边界，失败转任务失败状态返回前端
+        _log_suppressed_error("选题生成任务失败", exc)
         _update(
             task_id,
             status="failed",

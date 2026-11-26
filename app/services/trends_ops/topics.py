@@ -7,6 +7,7 @@ from app.db import utc_now
 
 from app.services.trends_ops.config import ALGORITHM_VERSION, SNAPSHOT_BUCKET_MINUTES, TIER_LABELS
 from app.services.trends_ops.storage import _candidate_report, list_candidates, record_decision
+from app.services.error_logging import _log_suppressed_error
 
 def create_topic_from_candidate(
     content_id: str,
@@ -39,7 +40,8 @@ def create_topic_from_candidate(
         if not theme or theme == content_id:
             theme = context.get("domain") or "热点主题"
         audience = context.get("audience") or "同类兴趣用户"
-    except Exception:  # noqa: BLE001 - 画像缺失不应阻断选题确认
+    except Exception as exc:  # noqa: BLE001 - 画像缺失不应阻断选题确认
+        _log_suppressed_error("读取账号画像失败", exc)
         if not theme or theme == content_id:
             theme = "热点主题"
         audience = "同类兴趣用户"

@@ -23,6 +23,7 @@ from typing import Any, Iterable
 
 from app.config import settings
 from app.services import secret_store
+from app.services.error_logging import _log_suppressed_error
 
 LOGGER = logging.getLogger(__name__)
 
@@ -611,7 +612,9 @@ def _vlm_image_data_url(raw: bytes, mime: str) -> str:
             buffer = io.BytesIO()
             image.save(buffer, "JPEG", quality=85, optimize=True)
         return f"data:image/jpeg;base64,{base64.b64encode(buffer.getvalue()).decode('ascii')}"
-    except Exception:  # noqa: BLE001 - 预处理失败时回退原图，不阻断分析
+    except Exception as exc:  # noqa: BLE001 - 预处理失败时回退原图，不阻断分析
+        # broad-except: 边界层，第三方 PIL，失败回退原图
+        _log_suppressed_error("图片预处理失败", exc)
         return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
 

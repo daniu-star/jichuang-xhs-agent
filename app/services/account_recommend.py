@@ -13,6 +13,7 @@ from typing import Any
 from app.config import settings
 from app.connectors.spider_xhs import SpiderXhsAdapter
 from app.services import publish_accounts
+from app.services.error_logging import _log_suppressed_error
 
 
 def _fans_value(value: Any) -> int:
@@ -86,6 +87,8 @@ def _search_with_saved_account(query: str, limit: int) -> list[dict[str, Any]]:
                 if isinstance(item, dict)
             ]
         except Exception as exc:  # noqa: BLE001 - 继续尝试下一个已保存账号
+            # broad-except: 边界层，第三方检索/网络，失败留给循环末尾统一报错，不中断多账号尝试
+            _log_suppressed_error("全局检索失败后尝试已保存账号", exc)
             last_error = exc
             continue
     raise RuntimeError(
@@ -106,7 +109,9 @@ def recommend_accounts(keyword: str, limit: int = 8) -> dict[str, Any]:
     ]
     try:
         items = SpiderXhsAdapter().search_users(clean, limit=max(12, count * 2))
-    except Exception:
+    except Exception as exc:
+        # broad-except: 边界层，第三方检索/网络，回退到已保存账号登录态
+        _log_suppressed_error("全局检索不可用后改用已保存账号", exc)
         items = _search_with_saved_account(clean, max(12, count * 2))
         source = "saved_account"
         limitations.append("全局采集 Cookie 不可用，本次使用已保存发布账号的登录态检索。")

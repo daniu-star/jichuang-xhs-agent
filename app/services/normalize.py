@@ -208,7 +208,7 @@ def standardize_note(
     if published_raw is not None:
         try:
             published_at = normalize_timestamp(published_raw, "published_at")
-        except Exception:  # noqa: BLE001 - 时间不可解析时按缺失处理，不猜
+        except ValueError:  # noqa: BLE001 - 时间不可解析时按缺失处理，不猜
             published_at = None
 
     counts = {
