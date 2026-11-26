@@ -158,7 +158,7 @@ def _publisher_flags(
         enable_publish = settings.enable_xhs_publish
         sandbox = settings.sandbox_publish
         gray_mode = settings.gray_mode
-    except Exception:  # noqa: BLE001 - 配置不可用时能力一律视为未就绪
+    except Exception:  # noqa: BLE001 - 配置不可用时能力一律视为未就绪  # broad-except: 边界层，诊断工具边界：配置不可用时发布能力一律视为未就绪
         enable_publish = False
         sandbox = True
         gray_mode = ""

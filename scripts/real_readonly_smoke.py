@@ -613,7 +613,7 @@ def _run_real(
             )
 
         return _finish_success(payload, run_id, correlation_id, notes, created_count)
-    except Exception as exc:  # noqa: BLE001 - 失败必须分类、落库并停止
+    except Exception as exc:  # noqa: BLE001 - 失败必须分类、落库并停止  # broad-except: 边界层，冒烟脚本边界：异常统一分类落库并停止，已写 run 失败记录
         elapsed_ms = int((time.monotonic() - started) * 1000)
         return _record_failure(
             payload,

@@ -16,7 +16,7 @@ def wait_for_health(url: str, timeout: float = 120.0) -> bool:
             with urllib.request.urlopen(url, timeout=2) as response:
                 if response.status == 200:
                     return True
-        except Exception:
+        except Exception:  # broad-except: 边界层，等待服务就绪的轮询边界：连接未通属预期，继续重试
             pass
         time.sleep(0.5)
     return False

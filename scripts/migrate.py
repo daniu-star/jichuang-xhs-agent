@@ -359,7 +359,7 @@ def run_migration(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     # 2) 执行迁移：app.db.init_db 事务失败会抛错，数据库文件保留不重建
     try:
         init_db()
-    except Exception as exc:  # noqa: BLE001 - 迁移失败要转成可读诊断并保留原库
+    except Exception as exc:  # noqa: BLE001 - 迁移失败要转成可读诊断并保留原库  # broad-except: 边界层，迁移工具边界：失败转入 payload 诊断并保留原库
         payload["error"] = f"迁移失败：{type(exc).__name__}: {exc}"
         payload["status"] = "failed"
         payload["next_actions"] = [
@@ -530,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
             exit_code, payload = check_only(db_path, target)
         else:
             exit_code, payload = run_migration(args)
-    except Exception as exc:  # noqa: BLE001 - 顶层兜底：任何异常都要给出 JSON 与退出码
+    except Exception as exc:  # noqa: BLE001 - 顶层兜底：任何异常都要给出 JSON 与退出码  # broad-except: 边界层，迁移工具顶层兜底：任何异常转 JSON + 退出码
         payload = {
             "tool": TOOL,
             "format": FORMAT,

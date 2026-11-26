@@ -74,7 +74,7 @@ def _required_tables() -> tuple[str, ...]:
         from app.db import REQUIRED_TABLES
 
         return tuple(REQUIRED_TABLES)
-    except Exception:  # noqa: BLE001 - 恢复不应因诊断模块导入失败而中断
+    except Exception:  # noqa: BLE001 - 恢复不应因诊断模块导入失败而中断  # broad-except: 边界层，恢复工具边界：诊断模块导入失败时退化为空清单，不做全表比对
         return ()
 
 

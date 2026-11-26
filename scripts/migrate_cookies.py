@@ -260,7 +260,7 @@ def migrate(report: FileReport, *, tighten_acl: bool) -> FileReport:
         try:
             text = path.read_text(encoding="utf-8").strip()
             secret_store.write_secret_text(path, text)
-        except Exception as exc:  # noqa: BLE001 - 单文件失败不中断整体
+        except Exception as exc:  # noqa: BLE001 - 单文件失败不中断整体  # broad-except: 边界层，单文件迁移边界：失败记入该文件报告（action=failed/error 类型名）
             report.action = "failed"
             report.error = type(exc).__name__
             return report
@@ -271,7 +271,7 @@ def migrate(report: FileReport, *, tighten_acl: bool) -> FileReport:
             cookies = raw if isinstance(raw, list) else raw.get("cookies") or []
             meta = publish_accounts.read_cookie_meta(path)
             publish_accounts.atomic_write_cookies(path, cookies, meta=meta)
-        except Exception as exc:  # noqa: BLE001 - 同上
+        except Exception as exc:  # noqa: BLE001 - 同上  # broad-except: 边界层，同上：单文件迁移失败不中断整体批次
             report.action = "failed"
             report.error = type(exc).__name__
             return report
@@ -355,7 +355,7 @@ def run(*, apply: bool, rewrite: bool, tighten_acl: bool) -> Summary:
         if item.action in {"encrypted", "rewritten"}:
             try:
                 refreshed = inspect(Path(item.path), item.kind)
-            except Exception:  # noqa: BLE001 - 迁移后复检失败不影响迁移结果
+            except Exception:  # noqa: BLE001 - 迁移后复检失败不影响迁移结果  # broad-except: 边界层，迁移后复检边界：复检失败不影响已完成的迁移结果
                 continue
             item.after_state = refreshed.state
             item.after_count = refreshed.count

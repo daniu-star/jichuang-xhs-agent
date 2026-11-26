@@ -66,7 +66,7 @@ def main() -> int:
                 begin = time.time()
                 try:
                     problems = list(case(page, trace, server.base_url))
-                except Exception as error:  # noqa: BLE001 - 单条失败不终止其余链路
+                except Exception as error:  # noqa: BLE001 - 单条失败不终止其余链路  # broad-except: 边界层，UI 巡检边界：单条链路失败写进报告并继续跑其余链路
                     problems = [f"{type(error).__name__}: {error}"]
                     entry["traceback"] = traceback.format_exc(limit=6)
                 if trace.errors:
@@ -80,7 +80,7 @@ def main() -> int:
                 else:
                     entry["status"] = "passed"
                 report["paths"].append(entry)
-    except Exception as error:  # noqa: BLE001 - 启动或收尾失败同样进报告
+    except Exception as error:  # noqa: BLE001 - 启动或收尾失败同样进报告  # broad-except: 边界层，UI 巡检边界：服务/浏览器启动失败写进报告
         report["failures"].append(
             {
                 "key": "setup",

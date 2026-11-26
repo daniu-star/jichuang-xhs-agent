@@ -245,7 +245,7 @@ def run_checks(strict: bool = False) -> Report:
     # ---------- 路径与数据目录 ----------
     try:
         from app.config import settings
-    except Exception as exc:  # noqa: BLE001 - 配置无法加载时继续输出部分诊断
+    except Exception as exc:  # noqa: BLE001 - 配置无法加载时继续输出部分诊断  # broad-except: 边界层，诊断工具边界：配置加载失败已写入 report.add，继续输出部分诊断
         report.add("config.load", "error", f"无法加载 app.config：{exc}")
         return report
 
@@ -378,7 +378,7 @@ def run_checks(strict: bool = False) -> Report:
     }
     try:
         from app.db import REQUIRED_TABLES, SCHEMA_VERSION
-    except Exception as exc:  # noqa: BLE001 - app.db 无法导入属于阻断问题
+    except Exception as exc:  # noqa: BLE001 - app.db 无法导入属于阻断问题  # broad-except: 边界层，诊断工具边界：app.db 导入失败已写入 report.add 并降级
         report.add("database.module", "error", f"无法加载 app.db：{exc}")
         REQUIRED_TABLES = ()
         SCHEMA_VERSION = None
@@ -617,7 +617,7 @@ def run_checks(strict: bool = False) -> Report:
     try:
         access_mode = settings.access_mode or "loopback"
         access_token_configured = bool(settings.access_token)
-    except Exception:  # noqa: BLE001 - 配置不可用时按默认边界记录事实
+    except Exception:  # noqa: BLE001 - 配置不可用时按默认边界记录事实  # broad-except: 边界层，诊断工具边界：配置不可用时按 loopback 事实记录，不中断诊断
         access_mode = "loopback"
         access_token_configured = False
     bind.update(

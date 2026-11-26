@@ -149,7 +149,7 @@ def main() -> int:
             publishing.prepare(job["id"])
             blocked = False
             blocked_reason = ""
-        except Exception as exc:  # noqa: BLE001 - 记录拦截原因
+        except Exception as exc:  # noqa: BLE001 - 记录拦截原因  # broad-except: 边界层，灰度脚本边界：拦截原因写入 evidence，不伪装成功
             blocked = True
             blocked_reason = str(exc)[:200]
         finally:

@@ -100,7 +100,7 @@ def _wait_ready(url: str, timeout: float = 40.0) -> None:
             with urllib.request.urlopen(url + "/api/health", timeout=2) as response:
                 if response.status == 200:
                     return
-        except Exception:  # noqa: BLE001 - 还没起来就继续等
+        except Exception:  # noqa: BLE001 - 还没起来就继续等  # broad-except: 边界层，服务就绪轮询边界：未起来时连接异常属预期，继续重试
             time.sleep(0.3)
     raise SystemExit("服务未能在超时内启动")
 
@@ -176,7 +176,7 @@ def main() -> int:
                 failures.append(f"{name}: 控制台错误 {errors[:3]}")
 
         failures.extend(_interactions(page))
-    except Exception as exc:  # noqa: BLE001 - 冒烟脚本要把异常写进报告，而不是只抛栈
+    except Exception as exc:  # noqa: BLE001 - 冒烟脚本要把异常写进报告，而不是只抛栈  # broad-except: 边界层，UI 巡检边界：单视图断言失败记入 failures 继续
         failures.append(f"浏览器巡检异常：{type(exc).__name__}: {exc}")
     finally:
         # 关闭顺序与 app/publish_worker.py 一致：page → context → browser → playwright；
@@ -191,7 +191,7 @@ def main() -> int:
                 continue
             try:
                 closer()
-            except Exception as exc:  # noqa: BLE001 - 关闭失败进报告
+            except Exception as exc:  # noqa: BLE001 - 关闭失败进报告  # broad-except: 边界层，UI 巡检收尾边界：清理失败汇总进 cleanup_failures
                 cleanup_failures.append(f"{name} 关闭失败：{type(exc).__name__}: {exc}")
         server.should_exit = True
         thread.join(timeout=10)

@@ -160,7 +160,7 @@ def build_report(
             from app.services.publisher import publisher_health
 
             health = publisher_health()
-        except Exception as exc:  # noqa: BLE001 - 发布健康检查失败不阻塞采集自查
+        except Exception as exc:  # noqa: BLE001 - 发布健康检查失败不阻塞采集自查  # broad-except: 边界层，自查脚本边界：健康探测异常转成 {error} 证据字段
             health = {"error": f"{type(exc).__name__}: {exc}"}
     report["publish"] = publish_report(health or {})
 
