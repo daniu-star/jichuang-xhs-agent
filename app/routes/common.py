@@ -57,6 +57,8 @@ from app.schemas import (
     WatchTargetUpdateInput,
     WebModelGenerateInput,
     WorkspaceUpdateInput,
+    ProviderSelectionInput,
+    ProviderTestInput,
     CreatorCookieInput,
     LoginAccountInput,
     LoginAccountCreateInput,

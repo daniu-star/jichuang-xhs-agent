@@ -1218,6 +1218,67 @@ body .module-toolbar > div:first-child > span { font-size: 11px; }
 .provider-model-grid article small { color: var(--paper-dim); font-size: 11px; line-height: 1.5; }
 .provider-footer { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .provider-footer span { font-size: 11px; color: var(--paper-faint); }
+/* 三类模型卡片：LLM / VLM / 配图（合同 docs/供应商配置设计.md §7） */
+/* 三类卡片比旧版单 Key 面板高得多：放宽高度上限，并让底部「保存全部」吸附在可视区，
+   否则用户在最下面那张卡里填完 Key 还得先滚动才能找到保存按钮。 */
+.provider-modal:has(.provider-cards:not(.hidden)) {
+  width: min(720px, calc(100vw - 32px));
+  max-height: min(92vh, 1020px);
+}
+.provider-modal:has(.provider-cards:not(.hidden)) .provider-footer {
+  position: sticky; bottom: -22px; z-index: 2;
+  margin-bottom: -22px; padding-bottom: 22px;
+  background: var(--surface);
+}
+.provider-catalog-note {
+  border: 1px dashed var(--rule-strong); border-radius: var(--r-sm); padding: 10px 12px;
+  margin: 12px 0 0; font-size: 11px; line-height: 1.6; color: var(--paper-dim); background: var(--amber-soft);
+}
+.provider-catalog-note.hidden { display: none; }
+.provider-cards { display: grid; gap: 12px; margin: 14px 0 4px; }
+.provider-cards.hidden { display: none; }
+.provider-legacy.hidden { display: none; }
+.provider-card {
+  display: grid; gap: 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
+  padding: 14px; background: rgba(255, 255, 255, .02);
+}
+.provider-card > header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.provider-card > header strong { display: block; font-size: 13px; font-weight: 600; color: var(--paper); }
+.provider-card > header small { display: block; margin-top: 3px; font-size: 11px; color: var(--paper-faint); }
+.provider-status-wrap { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.provider-goto { font-size: 11px; }
+.provider-goto.hidden { display: none; }
+.provider-card-body { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.provider-field { display: grid; gap: 5px; min-width: 0; }
+.provider-field > span { font-size: 11px; color: var(--paper-faint); }
+.provider-field input, .provider-field select { width: 100%; }
+.provider-field.hidden { display: none; }
+.provider-key-field { grid-column: 1 / -1; }
+.provider-key-field .form-hint { margin: 0; }
+.provider-insecure {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 8px;
+  font-size: 11px; color: var(--paper-dim);
+}
+.provider-insecure.hidden { display: none; }
+.provider-insecure input { width: 14px; min-height: 14px; margin: 0; accent-color: var(--stamp); }
+.provider-card-actions {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  border-top: 1px dashed var(--line); padding-top: 10px;
+}
+.provider-card-actions .secondary-button { min-height: 30px; padding: 0 12px; font-size: 12px; }
+.provider-card-actions .text-button { font-size: 12px; }
+.provider-badge { font-size: 11px; color: var(--paper-faint); }
+.provider-badge.ok { color: var(--sage); }
+.provider-badge.error { color: var(--danger); }
+.provider-badge.loading { color: var(--paper-dim); }
+/* 「待验证」不是错误：换了服务商但 Key 沿用旧的，用 muted 提示，不用红色。 */
+.status-chip.pending { border-color: var(--line); color: var(--paper-dim); }
+.provider-verify-hint {
+  margin: 0; padding: 7px 10px; border: 1px dashed var(--line); border-radius: var(--r-sm);
+  font-size: 11px; line-height: 1.6; color: var(--paper-dim); background: rgba(255, 255, 255, .015);
+}
+.provider-verify-hint.hidden { display: none; }
+.provider-session-hint { margin: 8px 0 0; }
 .creator-modal { max-width: 560px; }
 .creator-modal textarea { width: 100%; margin: 8px 0 16px; }
 

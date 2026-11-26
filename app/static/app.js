@@ -2103,10 +2103,10 @@ function renderProviderState(){
   const hint=$("#image-hint");
   if(hint){
     const base=needsFix
-      ?"当前保存的 Key 含有中文或空格，无法用于生图。请在「配置模型 API」里重新粘贴有效 Key。"
+      ?"当前保存的 Key 含有中文或空格，无法用于配图。请在「配置模型 API」里重新粘贴有效 Key。"
       :image
-        ?"已配置 360 智图 Key。生成结果只写入本机任务目录；失败不会自动重试。"
-        :"尚未配置 360 智图 Key。配置后可在这里生成；图片只落在本机任务目录。";
+        ?"已配置配图模型。生成结果只写入本机任务目录；失败不会自动重试。"
+        :"尚未配置配图模型。配置后可在这里生成；图片只落在本机任务目录。";
     const learning=visualLearningHint();
     hint.textContent=learning?`${base} ${learning}`:base;
     // 断头路补口：按钮被禁用、提示只说「未配置 Key」，却没有任何入口点进去配置。
@@ -2114,7 +2114,7 @@ function renderProviderState(){
       const action=document.createElement("button");
       action.type="button";
       action.className="text-button";
-      action.textContent=needsFix?"去重新粘贴 Key":"去配置生图 Key";
+      action.textContent=needsFix?"去重新粘贴 Key":"去配置配图模型";
       action.addEventListener("click",openProviderModal);
       hint.appendChild(document.createTextNode(" "));
       hint.appendChild(action);
@@ -2154,25 +2154,475 @@ async function saveAccountStyle(){
     toast(error.message,true);
   }finally{if(button)button.disabled=false;}
 }
+// --- 模型供应商配置：三类模型各自独立（合同见 docs/供应商配置设计.md §5） ---
+const PROVIDER_KINDS=[
+  {kind:"llm",label:"文案 LLM",desc:"生成标题、正文与标签",unavailable:"文案生成不可用"},
+  {kind:"vlm",label:"图片理解 VLM",desc:"读图，检查结构与画面风险",unavailable:"图片理解不可用"},
+  {kind:"image",label:"配图生成",desc:"按分镜生成小红书配图",unavailable:"配图生成不可用"},
+];
+const PROVIDER_CUSTOM_PRESET="custom";
+const PROVIDER_CUSTOM_MODEL="__custom__";
+// 测试连接的 code → 中文（code 分类见合同 §5.3；message 里通常带 HTTP 状态码）。
+const PROVIDER_TEST_TEXT={auth:"密钥无效",model:"模型不可用",base_url:"接口地址连不上",rate_limit:"请求过于频繁",timeout:"连接超时",http:"服务返回错误",unsupported_protocol:"该协议暂未支持"};
+let providerDrafts=null;
+let providerPanelBusy=false;
+// "kind@预设id" 集合：这个预设下的 Key 还没测试通过。换了服务商但沿用旧 Key 时卡片降级为「待验证」，
+// 直到点过「测试连接」且连通为止（R18 诚实性修正，不是错误态，所以用 muted 色）。
+const providerPendingVerify=new Set();
+function providerKindSpec(kind){
+  return PROVIDER_KINDS.find(item=>item.kind===kind)||{kind,label:kind,desc:"",unavailable:`${kind} 不可用`};
+}
+function providerCatalog(){return workspaceConfig?.catalog||null;}
+function providerCatalogReady(){
+  const catalog=providerCatalog();
+  if(!catalog)return false;
+  return PROVIDER_KINDS.every(spec=>Array.isArray(catalog[spec.kind]?.presets)&&catalog[spec.kind].presets.length>0);
+}
+function providerPresets(kind){return providerCatalog()?.[kind]?.presets||[];}
+function providerPresetEntry(kind,presetId){return providerPresets(kind).find(item=>item.id===presetId)||null;}
+function providerSaved(kind){return workspaceConfig?.providers?.[kind]||{};}
+function providerField(kind,name){return document.getElementById(`provider-${name}-${kind}`);}
+function providerDraft(kind){
+  if(!providerDrafts)providerDrafts={};
+  if(providerDrafts[kind])return providerDrafts[kind];
+  const saved=providerSaved(kind), presets=providerPresets(kind);
+  const presetId=saved.preset||presets[0]?.id||PROVIDER_CUSTOM_PRESET;
+  const models=(providerPresetEntry(kind,presetId)||{}).models||[];
+  const supported=Boolean(saved.model)&&models.includes(saved.model);
+  const draft={
+    preset:presetId,
+    // 已保存的模型不在预设清单里（例如自定义网关）时，落到「其它（手动输入）」并回填。
+    model:supported?saved.model:(saved.model?PROVIDER_CUSTOM_MODEL:(models[0]||PROVIDER_CUSTOM_MODEL)),
+    customModel:supported?"":(saved.model||""),
+    baseUrl:saved.base_url||"",
+  };
+  providerDrafts[kind]=draft;
+  return draft;
+}
+function providerKeyReady(kind){
+  const saved=providerSaved(kind);
+  return Boolean(saved.key_set)||saved.key_source==="managed";
+}
+// 服务端认为还没配好的类目数（没有可用 Key 也算）。保存后按真实状态说话，避免"提示已保存、卡片仍显示未配置"。
+function providerMissingKeyCount(){
+  return PROVIDER_KINDS.filter(spec=>!(Boolean(providerSaved(spec.kind).configured)&&providerKeyReady(spec.kind))).length;
+}
+// 保存前的 preset 与这次选的 preset 不同、且用户没填新 Key：Key 仍属于上一个服务商，必须重测。
+function providerPresetChangedWithoutKey(kind,payload){
+  const savedPreset=String(providerSaved(kind).preset||"");
+  if(!savedPreset)return false;
+  if(String(payload?.api_key||"").trim())return false;
+  return savedPreset!==String(providerDraft(kind).preset||"");
+}
+function providerMarkPending(kind){
+  // 按「kind@当前选择的预设」记账：只有这个预设下的 Key 才算"待验证"。
+  providerPendingVerify.add(providerPendingKey(kind));
+}
+function providerClearPending(kind){
+  const prefix=`${kind}@`;
+  Array.from(providerPendingVerify).forEach(item=>{if(item.indexOf(prefix)===0)providerPendingVerify.delete(item);});
+}
+function providerPendingKey(kind){return `${kind}@${String(providerDraft(kind).preset||"")}`;}
+// 换回已保存的预设、或放弃这次切换后，draft 的预设会变回去，记录自然不命中，
+// 所以提示不用额外清理就会消失，也不会在重开面板后误报。
+function providerIsPending(kind){return providerPendingVerify.has(providerPendingKey(kind));}
+function paintProviderStatus(kind){
+  const status=providerField(kind,"status");
+  if(!status)return;
+  const spec=providerKindSpec(kind);
+  const configured=Boolean(providerSaved(kind).configured)||providerConfigured(kind);
+  if(providerIsPending(kind)){
+    // 不是错误：Key 只是还没在当前服务商上验证过，所以用 muted 的「待验证」而不是红色。
+    status.textContent="待验证";
+    status.className="status-chip pending";
+    status.title="服务商已更换，Key 沿用上一个服务商，点「测试连接」确认可用";
+  }else{
+    status.textContent=configured?"已配置":`未配置（${spec.unavailable}）`;
+    status.className=`status-chip${configured?" ready":" warning"}`;
+    status.title=configured?"":`没有可用的${spec.label}配置：${spec.unavailable}`;
+  }
+  const goto=document.querySelector(`#provider-card-${kind} [data-provider-goto]`);
+  if(goto)goto.classList.toggle("hidden",configured);
+}
+function paintProviderVerifyHint(kind){
+  const hint=document.getElementById(`provider-verify-${kind}`);
+  if(!hint)return;
+  const pending=providerIsPending(kind);
+  hint.classList.toggle("hidden",!pending);
+  if(!pending)return;
+  // 平台托管的 Key 不是"沿用上一个服务商"的，措辞要分开，别让用户以为自己的 Key 被别人用了。
+  hint.textContent=providerSaved(kind).key_source==="managed"
+    ?"待验证：服务商已更换，平台托管的 Key 还没有在新服务商上验证，请点「测试连接」确认"
+    :"待验证：服务商已更换，Key 沿用上一个服务商，请点「测试连接」确认";
+}
+function paintProviderBadge(kind,tone,text){
+  const badge=providerField(kind,"test-badge");
+  if(!badge)return;
+  badge.className=`provider-badge${tone?` ${tone}`:""}`;
+  badge.textContent=text||"";
+  const isError=tone==="error";
+  badge.setAttribute("role",isError?"alert":"status");
+  badge.setAttribute("aria-live",isError?"assertive":"polite");
+}
+function paintProviderSavedTest(kind){
+  const last=providerSaved(kind).last_test;
+  if(!last||typeof last!=="object"){paintProviderBadge(kind,"","");return;}
+  if(last.ok){
+    const latency=Number(last.latency_ms);
+    paintProviderBadge(kind,"ok",`✓ 上次测试已连通${Number.isFinite(latency)?` ${Math.round(latency)}ms`:""}`);
+  }else{
+    paintProviderBadge(kind,"error",`✗ ${providerTestText(last)}`);
+  }
+}
+function providerTestText(data){
+  const code=String(data?.code||"");
+  const message=String(data?.message||"");
+  const httpStatus=message.match(/HTTP\s*(\d{3})/i);
+  const base=PROVIDER_TEST_TEXT[code]||"测试失败";
+  if(code==="auth")return `密钥无效（HTTP ${httpStatus?httpStatus[1]:"401"}）`;
+  if(httpStatus)return `${base}（HTTP ${httpStatus[1]}）`;
+  return message?`${base}：${message}`:base;
+}
+function providerTestFailureText(error){
+  if(error?.name==="AbortError"&&error?.cancelled)return "请求已取消，请重试";
+  if(error?.status===404)return "后端未就绪：测试连接接口还没上线（HTTP 404），先把面板改好，等后端上线再测";
+  if(!error?.status)return `网络错误或超时：${error?.detail||error?.message||"未知原因"}`;
+  return `HTTP ${error.status}：${error.detail||error.message||"服务返回错误"}`;
+}
+function buildProviderCard(spec){
+  const kind=spec.kind;
+  const card=document.createElement("article");
+  card.className="provider-card";
+  card.id=`provider-card-${kind}`;
+  const head=document.createElement("header");
+  const titleWrap=document.createElement("div");
+  const title=document.createElement("strong"); title.textContent=spec.label;
+  const desc=document.createElement("small"); desc.textContent=spec.desc;
+  titleWrap.append(title,desc);
+  const status=document.createElement("span");
+  status.className="status-chip warning"; status.id=`provider-status-${kind}`;
+  const statusWrap=document.createElement("div"); statusWrap.className="provider-status-wrap";
+  const goto=document.createElement("button");
+  goto.type="button"; goto.className="text-button provider-goto";
+  goto.dataset.providerGoto=kind; goto.textContent="去配置";
+  goto.setAttribute("aria-label",`去配置${spec.label}`);
+  statusWrap.append(status,goto);
+  head.append(titleWrap,statusWrap);
+  const body=document.createElement("div"); body.className="provider-card-body";
+  body.append(
+    providerLabel(`provider-preset-${kind}`,"服务商",providerSelect(`provider-preset-${kind}`,`providerPreset`,kind)),
+    providerLabel(`provider-base-url-${kind}`,"接口地址",providerInput(`provider-base-url-${kind}`,`providerBase`,kind,{placeholder:"https://your-gateway/v1"}),`provider-base-field-${kind}`,"hidden"),
+    providerInsecureRow(kind),
+    providerLabel(`provider-model-${kind}`,"模型",providerSelect(`provider-model-${kind}`,`providerModel`,kind)),
+    providerLabel(`provider-model-custom-${kind}`,"模型名称",providerInput(`provider-model-custom-${kind}`,"providerModelCustom",kind,{placeholder:"例如 deepseek-chat"}),`provider-model-custom-field-${kind}`,"hidden"),
+    providerKeyRow(kind),
+  );
+  const verify=document.createElement("p");
+  verify.className="provider-verify-hint hidden"; verify.id=`provider-verify-${kind}`;
+  verify.setAttribute("role","status");
+  verify.textContent="待验证：服务商已更换，Key 沿用上一个服务商，请点「测试连接」确认";
+  const actions=document.createElement("div"); actions.className="provider-card-actions";
+  const test=document.createElement("button");
+  test.type="button"; test.className="secondary-button"; test.id=`provider-test-${kind}`;
+  test.dataset.providerTest=kind; test.textContent="测试连接";
+  const badge=document.createElement("span");
+  badge.className="provider-badge"; badge.id=`provider-test-badge-${kind}`;
+  badge.setAttribute("role","status"); badge.setAttribute("aria-live","polite");
+  const save=document.createElement("button");
+  save.type="button"; save.className="text-button"; save.dataset.providerSave=kind;
+  save.textContent="保存这类";
+  actions.append(test,badge,save);
+  card.append(head,body,verify,actions);
+  return card;
+}
+function providerLabel(forId,text,control,fieldId,extraClass){
+  const label=document.createElement("label");
+  label.className=`provider-field${extraClass?` ${extraClass}`:""}`;
+  label.htmlFor=forId;
+  if(fieldId)label.id=fieldId;
+  const span=document.createElement("span"); span.textContent=text;
+  label.append(span,control);
+  return label;
+}
+function providerSelect(id,dataKey,kind){
+  const select=document.createElement("select");
+  select.id=id; select.dataset[dataKey]=kind;
+  return select;
+}
+function providerInput(id,dataKey,kind,options={}){
+  const input=document.createElement("input");
+  input.id=id; input.type="text"; input.autocomplete="off";
+  if(options.placeholder)input.placeholder=options.placeholder;
+  if(dataKey)input.dataset[dataKey]=kind;
+  return input;
+}
+function providerInsecureRow(kind){
+  const label=document.createElement("label");
+  label.className="provider-insecure hidden"; label.id=`provider-insecure-field-${kind}`;
+  const box=document.createElement("input");
+  box.type="checkbox"; box.id=`provider-insecure-${kind}`; box.dataset.providerInsecure=kind;
+  const span=document.createElement("span");
+  span.textContent="允许明文 http:// 地址（非本机内网地址需要显式勾选并自担风险）";
+  label.append(box,span);
+  return label;
+}
+function providerKeyRow(kind){
+  const saved=providerSaved(kind);
+  const managed=saved.key_source==="managed";
+  const label=document.createElement("label");
+  label.className="provider-field provider-key-field"; label.htmlFor=`provider-key-${kind}`;
+  const span=document.createElement("span"); span.textContent="API Key";
+  const input=document.createElement("input");
+  input.id=`provider-key-${kind}`; input.type="password"; input.autocomplete="off";
+  input.placeholder=managed?"由平台提供（环境变量托管）":(saved.key_set?`已保存 ${saved.key_hint||""}，留空不修改`:"粘贴 API Key（只保存在本机）");
+  input.readOnly=managed;
+  if(managed)input.setAttribute("aria-describedby",`provider-key-hint-${kind}`);
+  const hint=document.createElement("p");
+  hint.className="form-hint"; hint.id=`provider-key-hint-${kind}`;
+  hint.textContent=managed
+    ?"由平台提供：Key 来自部署方的环境变量，这里只读。"
+    :(saved.key_set?`已保存 ${saved.key_hint||""}；留空表示不修改，填写新 Key 会覆盖。`:"未配置 Key：填好后先点「测试连接」确认可用，再保存。");
+  label.append(span,input,hint);
+  return label;
+}
+function renderProviderPanel(){
+  const ready=providerCatalogReady();
+  const note=$("#provider-catalog-note"), cards=$("#provider-cards"), legacy=$("#provider-legacy");
+  if(note){
+    note.classList.toggle("hidden",ready);
+    if(!ready)note.textContent="后端未就绪：GET /api/workspace 还没有返回服务商目录（catalog），现在只能按旧版单 Key 方式配置。等后端升级后重新打开这个面板，就会出现三类模型卡片。";
+  }
+  cards?.classList.toggle("hidden",!ready);
+  legacy?.classList.toggle("hidden",ready);
+  const save=$("#save-providers");
+  if(save)save.textContent=ready?"保存全部":"保存 Key";
+  providerDrafts=null;
+  if(!ready){renderLegacyProviderState();return;}
+  if(!cards)return;
+  cards.replaceChildren(...PROVIDER_KINDS.map(buildProviderCard));
+  PROVIDER_KINDS.forEach(spec=>fillProviderCard(spec.kind));
+  const state=$("#provider-save-state");
+  if(state){state.textContent="";state.setAttribute("role","status");}
+}
+function renderLegacyProviderState(){
+  const key=$("#provider-api-key"); if(key)key.value="";
+  const hint=$("#provider-key-hint");
+  if(hint)hint.textContent=workspaceConfig?.needs_key_fix
+    ?"当前 Key 含中文或空格，必须重新粘贴有效 Key"
+    :workspaceConfig?.api_key_set
+      ?`已配置 ${workspaceConfig.api_key_hint||""}，留空不修改`
+      :"未配置。填写后同时启用 VLM、生图和 LLM。";
+  const state=$("#provider-save-state"); if(state)state.textContent="";
+}
+function fillProviderCard(kind){
+  const draft=providerDraft(kind), presets=providerPresets(kind);
+  // 已保存的 preset 可能不在「该类支持的预设」里（例如只支持 LLM 的 deepseek 被存到了 vlm），回落到第一个可用预设。
+  if(!presets.some(item=>item.id===draft.preset))draft.preset=presets[0]?.id||PROVIDER_CUSTOM_PRESET;
+  const presetSelect=providerField(kind,"preset");
+  if(presetSelect){
+    presetSelect.replaceChildren(...presets.map(item=>{
+      const option=document.createElement("option");
+      option.value=item.id; option.textContent=item.label||item.id;
+      return option;
+    }));
+    presetSelect.value=draft.preset;
+    presetSelect.disabled=presets.length===0;
+  }
+  paintProviderStatus(kind);
+  paintProviderVerifyHint(kind);
+  fillProviderModels(kind);
+  toggleProviderBaseField(kind);
+  paintProviderSavedTest(kind);
+}
+function toggleProviderBaseField(kind){
+  const draft=providerDraft(kind);
+  const custom=draft.preset===PROVIDER_CUSTOM_PRESET;
+  providerField(kind,"base-field")?.classList.toggle("hidden",!custom);
+  const baseInput=providerField(kind,"base-url");
+  if(baseInput&&custom&&!baseInput.value)baseInput.value=draft.baseUrl||"";
+  const insecure=providerField(kind,"insecure-field");
+  const insecureBox=providerField(kind,"insecure");
+  const plainHttp=custom&&String(baseInput?.value||draft.baseUrl||"").trim().toLowerCase().startsWith("http://");
+  insecure?.classList.toggle("hidden",!plainHttp);
+  if(!plainHttp&&insecureBox)insecureBox.checked=false;
+}
+function fillProviderModels(kind){
+  const draft=providerDraft(kind);
+  const select=providerField(kind,"model");
+  const entry=providerPresetEntry(kind,draft.preset);
+  const models=(entry||{}).models||[];
+  if(select){
+    const options=models.map(model=>{
+      const option=document.createElement("option");
+      option.value=model; option.textContent=model;
+      return option;
+    });
+    const other=document.createElement("option");
+    other.value=PROVIDER_CUSTOM_MODEL; other.textContent="其它（手动输入）";
+    select.replaceChildren(...options,other);
+    select.value=(draft.model&&models.includes(draft.model))?draft.model:PROVIDER_CUSTOM_MODEL;
+    draft.model=select.value;
+    select.disabled=!entry;
+  }
+  toggleProviderModelCustom(kind);
+}
+function toggleProviderModelCustom(kind){
+  const draft=providerDraft(kind);
+  const useCustom=draft.preset===PROVIDER_CUSTOM_PRESET||draft.model===PROVIDER_CUSTOM_MODEL;
+  providerField(kind,"model-custom-field")?.classList.toggle("hidden",!useCustom);
+  const input=providerField(kind,"model-custom");
+  if(input&&useCustom&&!input.value)input.value=draft.customModel||"";
+}
+function providerModelValue(kind){
+  const draft=providerDraft(kind);
+  if(draft.preset===PROVIDER_CUSTOM_PRESET||draft.model===PROVIDER_CUSTOM_MODEL){
+    return (providerField(kind,"model-custom")?.value||"").trim();
+  }
+  return draft.model;
+}
+function collectProviderPayload(kind){
+  const draft=providerDraft(kind);
+  const payload={preset:draft.preset,model:providerModelValue(kind)};
+  const key=(providerField(kind,"key")?.value||"").trim();
+  if(key)payload.api_key=key;
+  if(draft.preset===PROVIDER_CUSTOM_PRESET){
+    payload.base_url=(providerField(kind,"base-url")?.value||"").trim();
+    payload.allow_insecure=Boolean(providerField(kind,"insecure")?.checked);
+  }
+  return payload;
+}
+function validateProviderDraft(kind){
+  const draft=providerDraft(kind), spec=providerKindSpec(kind);
+  const payload=collectProviderPayload(kind);
+  if(!payload.model)return {payload,message:`${spec.label}：请选择模型，或选「其它（手动输入）」后填模型名`};
+  if(draft.preset===PROVIDER_CUSTOM_PRESET&&!payload.base_url)return {payload,message:`${spec.label}：自定义服务商必须填写接口地址`};
+  // 换了服务商又没填新 Key：Key 来自上一个服务商、还没在当前服务商上验证过，卡片要降级为「待验证」。
+  if(providerPresetChangedWithoutKey(kind,payload))providerMarkPending(kind);
+  else if(String(payload.api_key||"").trim())providerClearPending(kind);
+  return {payload,message:""};
+}
+async function testProviderConnection(kind){
+  const spec=providerKindSpec(kind), saved=providerSaved(kind), button=providerField(kind,"test");
+  const {payload,message}=validateProviderDraft(kind);
+  if(message){paintProviderBadge(kind,"error",`✗ ${message}`);return;}
+  const typedKey=payload.api_key||"";
+  if(!typedKey&&!saved.key_set&&saved.key_source!=="managed"){
+    paintProviderBadge(kind,"error","✗ 请先填写 API Key");
+    providerField(kind,"key")?.focus();
+    return;
+  }
+  if(button)button.disabled=true;
+  paintProviderBadge(kind,"loading","检测中…");
+  try{
+    const data=await api(`/api/workspace/providers/${encodeURIComponent(kind)}/test`,{method:"POST",body:JSON.stringify(payload)});
+    if(data?.ok){
+      // 测试连通说明这个 Key 在当前服务商上可用：撤掉「待验证」提示，卡片恢复「已配置」。
+      providerClearPending(kind);
+      paintProviderStatus(kind);
+      paintProviderVerifyHint(kind);
+      const latency=Number(data.latency_ms);
+      paintProviderBadge(kind,"ok",`✓ 已连通${Number.isFinite(latency)?` ${Math.round(latency)}ms`:""}`);
+    }else{
+      paintProviderBadge(kind,"error",`✗ ${providerTestText(data)}`);
+    }
+  }catch(error){
+    paintProviderBadge(kind,"error",`✗ ${providerTestFailureText(error)}`);
+  }finally{if(button)button.disabled=false;}
+}
+function providerSaveFailed(error){
+  const state=$("#provider-save-state");
+  if(!state)return;
+  state.setAttribute("role","alert");
+  state.textContent=`保存失败：${error?.detail||error?.message||"未知原因"}`;
+}
+function providerSavedOk(){
+  const state=$("#provider-save-state");
+  if(state){state.setAttribute("role","status");state.textContent="已保存";}
+  renderProviderState();
+  renderConfigHint(null);
+  sessionStorage.removeItem("jic_create_onboarding_skipped");
+  hideModal("onboarding-modal");
+}
+async function saveProviderKind(kind){
+  if(providerPanelBusy)return;
+  const {payload,message}=validateProviderDraft(kind);
+  if(message){paintProviderBadge(kind,"error",`✗ ${message}`);return;}
+  providerPanelBusy=true;
+  const button=providerField(kind,"test");
+  try{
+    workspaceConfig=await api("/api/workspace",{method:"PUT",body:JSON.stringify({providers:{[kind]:payload}})});
+    providerDrafts=null;
+    renderProviderPanel();
+    paintProviderBadge(kind,"ok","✓ 已保存");
+    providerSavedOk();
+    const spec=providerKindSpec(kind);
+    toast(providerIsPending(kind)
+      ?`${spec.label} 配置已保存；服务商已更换，请点「测试连接」确认 Key 可用`
+      :`${spec.label} 配置已保存`);
+  }catch(error){
+    paintProviderBadge(kind,"error",`✗ 保存失败：${error?.detail||error?.message||"未知原因"}`);
+    toast(error.message,true);
+  }finally{providerPanelBusy=false;if(button)button.disabled=false;}
+}
 function openProviderModal(){
   loadWorkspaceConfig().then(()=>{
-    const key=$("#provider-api-key"); if(key)key.value="";
-    const hint=$("#provider-key-hint");
-    if(hint)hint.textContent=workspaceConfig?.needs_key_fix
-      ?"当前 Key 含中文或空格，必须重新粘贴有效 Key"
-      :workspaceConfig?.api_key_set
-        ?`已配置 ${workspaceConfig.api_key_hint||""}，留空不修改`
-        :"未配置。填写后同时启用 VLM、生图和 LLM。";
-    const state=$("#provider-save-state"); if(state)state.textContent="";
+    providerDrafts=null;
+    renderProviderPanel();
     showModal("provider-modal");
   });
 }
 function closeProviderModal(){hideModal("provider-modal");}
 async function saveProviders(){
+  if(providerPanelBusy)return;
+  if(!providerCatalogReady())return saveLegacyProviders();
+  const state=$("#provider-save-state"), button=$("#save-providers");
+  const providers={};
+  for(const spec of PROVIDER_KINDS){
+    const {payload,message}=validateProviderDraft(spec.kind);
+    if(message){
+      paintProviderBadge(spec.kind,"error",`✗ ${message}`);
+      if(state){state.setAttribute("role","alert");state.textContent=message;}
+      const draft=providerDraft(spec.kind);
+      const focusId=!payload.model?"model-custom":(draft.preset===PROVIDER_CUSTOM_PRESET&&!payload.base_url?"base-url":"preset");
+      providerField(spec.kind,focusId)?.focus();
+      return;
+    }
+    providers[spec.kind]=payload;
+  }
+  providerPanelBusy=true;
+  if(button)button.disabled=true;
+  if(state){state.setAttribute("role","status");state.textContent="保存中…";}
+  try{
+    workspaceConfig=await api("/api/workspace",{method:"PUT",body:JSON.stringify({providers})});
+    // 再取一次真实状态：哪几类"已配好"以服务端 GET 为准，避免提示已保存、卡片却仍显示未配置。
+    let refreshFailed=false;
+    try{
+      workspaceConfig=await UI.request("/api/workspace");
+    }catch(error){
+      refreshFailed=!isViewCancelled(error);
+    }
+    providerDrafts=null;
+    renderProviderPanel();
+    providerSavedOk();
+    if(refreshFailed){
+      toast("配置已保存，但没能取回最新状态：请关掉面板重新打开确认",true);
+    }else{
+      const missing=providerMissingKeyCount();
+      toast(missing
+        ?`配置已保存；仍有 ${missing} 类未填 API Key（未填的模型暂不可用）`
+        :"三类模型配置已保存");
+    }
+  }catch(error){
+    providerSaveFailed(error);
+    toast(error.message,true);
+  }finally{providerPanelBusy=false;if(button)button.disabled=false;}
+}
+// 后端还没返回 catalog 时退回旧版单 Key 方式（v2 合同：一个 api_key 兜底三类）。
+async function saveLegacyProviders(){
   const button=$("#save-providers"),state=$("#provider-save-state");
   const key=$("#provider-api-key")?.value.trim()||"";
   if(!key&&!workspaceConfig?.api_key_set){
-    if(state)state.textContent="请填写 360 智图 API Key";
+    if(state)state.textContent="请填写 API Key";
     return;
   }
   if(key&&!/^[\x21-\x7e]{4,800}$/.test(key)){
@@ -2186,13 +2636,73 @@ async function saveProviders(){
     const input=$("#provider-api-key");if(input)input.value="";
     renderProviderState();
     if(state)state.textContent="已保存";
-    toast("360 智图 Key 已保存，VLM、生图和 LLM 已同时启用");
-    renderConfigHint(null);
-    sessionStorage.removeItem("jic_create_onboarding_skipped");
-    hideModal("onboarding-modal");
+    toast("API Key 已保存，VLM、生图和 LLM 已同时启用");
+    providerSavedOk();
     setTimeout(closeProviderModal,500);
   }catch(error){if(state)state.textContent="保存失败";toast(error.message,true);}
   finally{if(button)button.disabled=false;}
+}
+function bindProviderPanel(){
+  const cards=$("#provider-cards");
+  cards?.addEventListener("change",event=>{
+    const target=event.target;
+    if(!(target instanceof HTMLElement))return;
+    if(target.dataset.providerPreset)return onProviderPresetChange(target.dataset.providerPreset);
+    if(target.dataset.providerModel)return onProviderModelChange(target.dataset.providerModel);
+    if(target.dataset.providerBase||target.dataset.providerInsecure){
+      const kind=target.dataset.providerBase||target.dataset.providerInsecure;
+      toggleProviderBaseField(kind);
+      return paintProviderBadge(kind,"","");
+    }
+  });
+  cards?.addEventListener("input",event=>{
+    const target=event.target;
+    if(!(target instanceof HTMLElement))return;
+    const kind=target.dataset.providerBase||target.dataset.providerModelCustom;
+    if(kind){toggleProviderBaseField(kind);paintProviderBadge(kind,"","");}
+  });
+  cards?.addEventListener("click",event=>{
+    const target=event.target instanceof HTMLElement?event.target.closest("[data-provider-test],[data-provider-save],[data-provider-goto]"):null;
+    if(!target)return;
+    if(target.dataset.providerGoto){
+      const kind=target.dataset.providerGoto;
+      $("#provider-card-"+kind)?.scrollIntoView({block:"nearest"});
+      providerField(kind,"preset")?.focus();
+      return;
+    }
+    if(target.dataset.providerTest)return testProviderConnection(target.dataset.providerTest);
+    if(target.dataset.providerSave)return saveProviderKind(target.dataset.providerSave);
+  });
+}
+function onProviderPresetChange(kind){
+  const draft=providerDraft(kind);
+  const select=providerField(kind,"preset");
+  draft.preset=select?.value||draft.preset;
+  const entry=providerPresetEntry(kind,draft.preset);
+  const models=(entry||{}).models||[];
+  draft.model=(draft.preset===PROVIDER_CUSTOM_PRESET||!models.length)?PROVIDER_CUSTOM_MODEL:models[0];
+  if(draft.preset!==PROVIDER_CUSTOM_PRESET)draft.baseUrl=(entry||{}).base_url||draft.baseUrl;
+  fillProviderModels(kind);
+  toggleProviderBaseField(kind);
+  paintProviderBadge(kind,"","");
+  // 换服务商后立刻体现「旧 Key 待验证」，不用等保存；切回原服务商会自动撤销。
+  if(providerPresetChangedWithoutKey(kind,collectProviderPayload(kind)))providerMarkPending(kind);
+  else providerClearPending(kind);
+  paintProviderStatus(kind);
+  paintProviderVerifyHint(kind);
+}
+function onProviderModelChange(kind){
+  const draft=providerDraft(kind);
+  const select=providerField(kind,"model");
+  if(select)draft.model=select.value;
+  if(draft.model===PROVIDER_CUSTOM_MODEL){
+    const input=providerField(kind,"model-custom");
+    toggleProviderModelCustom(kind);
+    input?.focus();
+  }else{
+    toggleProviderModelCustom(kind);
+  }
+  paintProviderBadge(kind,"","");
 }
 // 未配置 Key 时的常驻可操作提示：onboarding 被「稍后配置」关掉后，主界面仍有入口。
 function renderConfigHint(config){
@@ -2221,6 +2731,7 @@ function initWorkspace(){
   $$("[data-open-providers]").forEach(btn=>btn.addEventListener("click",openProviderModal));
   $("#provider-close")?.addEventListener("click",closeProviderModal);
   $("#save-providers")?.addEventListener("click",saveProviders);
+  bindProviderPanel();
   $("#onboarding-configure")?.addEventListener("click",()=>openProviderModal());
   $("#creator-config-open")?.addEventListener("click",()=>showModal("creator-modal"));
   $("#creator-cookie-later")?.addEventListener("click",()=>hideModal("creator-modal"));

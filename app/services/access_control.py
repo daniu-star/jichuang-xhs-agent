@@ -80,6 +80,7 @@ SENSITIVE_RULES: tuple[SensitiveRule, ...] = (
     SensitiveRule(("POST",), "/api/web-models", "外部网页模型生成（会启动浏览器）"),
     SensitiveRule(("POST",), "/api/vision", "图片理解（调用外部 VLM）"),
     SensitiveRule(("PUT",), "/api/workspace", "写入模型 API Key 与账号风格"),
+    SensitiveRule(("POST",), "/api/workspace/providers", "测试模型供应商连接（含 API Key）"),
     SensitiveRule(("PUT",), "/api/creator", "写入创作者平台 Cookie"),
     SensitiveRule(("POST",), "/api/publish", "发布准备、确认、取消、回收与实验档位"),
     SensitiveRule(("PUT",), "/api/publish", "发布相关配置写入"),

@@ -311,6 +311,25 @@ class TopicProposalConfirmInput(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class ProviderSelectionInput(BaseModel):
+    preset: str = Field(default="", max_length=40)
+    model: str = Field(default="", max_length=200)
+    api_key: str = Field(default="", max_length=800)
+    base_url: str = Field(default="", max_length=400)
+    timeout_s: int | None = Field(default=None, ge=5, le=300)
+    enabled: bool | None = None
+    clear_key: bool = False
+    allow_insecure: bool = False
+
+
+class ProviderTestInput(BaseModel):
+    preset: str = Field(default="", max_length=40)
+    model: str = Field(default="", max_length=200)
+    api_key: str = Field(default="", max_length=800)
+    base_url: str = Field(default="", max_length=400)
+    allow_insecure: bool = False
+
+
 class WorkspaceUpdateInput(BaseModel):
     api_key: str = Field(default="", max_length=800)
     account_style: dict[str, Any] = Field(default_factory=dict)

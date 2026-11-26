@@ -852,12 +852,12 @@
   <div class="modal-backdrop hidden" id="onboarding-modal">
     <div class="confirm-modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <span>开始之前</span>
-      <h2 id="onboarding-title">配置 360 智图 API Key</h2>
-      <p>只需一个 360 智图 Key：VLM 用 Gemini 3.8 Flash 读图，生图走 360 生图工坊同源网关，文案用 DeepSeek V4.1 Flash。Key 只保存在本机，不会上传到即创服务器。</p>
+      <h2 id="onboarding-title">配置模型 API</h2>
+      <p>文案、图片理解与配图三类模型可以分别选服务商：选模型 → 填 API Key → 测试连接 → 保存。默认走 360 智脑网关，也可以换成 DeepSeek、OpenAI、通义千问或自己的兼容网关。Key 只保存在本机，不会上传到即创服务器。</p>
       <ul class="onboarding-list">
         <li><b>VLM</b><span>Gemini 3.8 Flash · 分析配图结构、画面风险与版式</span></li>
-        <li><b>生图</b><span>360 生图工坊 · 把定稿文案变成 3—9 张角色化分镜</span></li>
-        <li><b>LLM</b><span>DeepSeek V4.1 Flash · 生成标题、正文与标签</span></li>
+        <li><b>生图</b><span>GPT Image 2.5（经 360 网关）· 把定稿文案变成 3—9 张角色化分镜</span></li>
+        <li><b>LLM</b><span>豆包 Seed 2.1 Pro（经 360 网关）· 生成标题、正文与标签</span></li>
       </ul>
       <p class="form-hint">现在配置或稍后配置都可以。未配置时生图、VLM 读图与文案生成暂不可用；采集、选题、任务与复盘可正常浏览，随时可以在页面顶部横幅里补配 Key。</p>
       <div class="onboarding-actions"><button class="primary-button" id="onboarding-configure">现在配置 Key</button><button class="text-button" id="onboarding-later" type="button">稍后配置，先看看</button></div>
@@ -866,19 +866,24 @@
 
   <div class="modal-backdrop hidden" id="provider-modal">
     <div class="provider-modal" role="dialog" aria-modal="true" aria-labelledby="provider-title">
-      <header><div><span>本机配置</span><h2 id="provider-title">360 智图</h2></div><button class="text-button" id="provider-close" aria-label="关闭">✕</button></header>
-      <p class="form-hint">一个 Key 同时用于配图、图片理解和文案。Key 只写入本机 data/workspace.json，页面不会回显完整 Key。</p>
-      <section class="provider-single">
-        <label><span>360 智图 API Key</span><input id="provider-api-key" type="password" autocomplete="off" placeholder="粘贴你的 360 智图 API Key"></label>
-        <p class="form-hint" id="provider-key-hint">未配置</p>
-      </section>
-      <div class="provider-model-grid">
-        <article><span>VLM 图片理解</span><strong>Gemini 3.8 Flash</strong><small>分析配图结构、画面风险与版式</small></article>
-        <article><span>生图</span><strong>360 生图工坊</strong><small>与生图工坊同源，生成小红书配图</small></article>
-        <article><span>LLM 文案</span><strong>DeepSeek V4.1 Flash</strong><small>按账号风格生成标题、正文与标签</small></article>
+      <header><div><span>本机配置</span><h2 id="provider-title">模型供应商</h2></div><button class="text-button" id="provider-close" aria-label="关闭配置面板">✕</button></header>
+      <p class="form-hint">三类模型各自选服务商 → 填 API Key → 测试连接 → 保存。Key 只写入本机 data/workspace.json，页面不会回显完整 Key；「测试连接」只发一次最小请求，不会产生正式生成费用。</p>
+      <div class="provider-catalog-note hidden" id="provider-catalog-note" role="status" aria-live="polite"></div>
+      <div class="provider-cards" id="provider-cards"></div>
+      <p class="form-hint provider-session-hint">测试结果仅在本次会话内有效，保存后不保留；换服务商或换 Key 后请重新测试。</p>
+      <div class="provider-legacy hidden" id="provider-legacy">
+        <section class="provider-single">
+          <label for="provider-api-key"><span>统一 API Key（旧版兼容）</span><input id="provider-api-key" type="password" autocomplete="off" placeholder="粘贴 API Key"></label>
+          <p class="form-hint" id="provider-key-hint">未配置</p>
+        </section>
+        <div class="provider-model-grid">
+          <article><span>VLM 图片理解</span><strong>Gemini 3.8 Flash</strong><small>分析配图结构、画面风险与版式</small></article>
+          <article><span>生图</span><strong>360 生图工坊</strong><small>与生图工坊同源，生成小红书配图</small></article>
+          <article><span>LLM 文案</span><strong>DeepSeek V4.1 Flash</strong><small>按账号风格生成标题、正文与标签</small></article>
+        </div>
+        <p class="form-hint">后端还没有返回服务商目录时，退回旧版单 Key 方式：一个 Key 同时用于配图、图片理解和文案。</p>
       </div>
-      <p class="form-hint">接口地址固定为 360 智图网关；生图使用生图工坊同款 360 网关，不需要单独配置地址或模型。</p>
-      <div class="provider-footer"><span id="provider-save-state"></span><button class="primary-button" id="save-providers">保存 Key</button></div>
+      <div class="provider-footer"><span id="provider-save-state" role="status" aria-live="polite"></span><button class="primary-button" id="save-providers">保存全部</button></div>
     </div>
   </div>
 

@@ -110,6 +110,19 @@ def workspace_update(payload: WorkspaceUpdateInput):
         raise api_error(400, exc) from exc
 
 
+@router.post("/api/workspace/providers/{kind}/test")
+def workspace_provider_test(kind: str, payload: ProviderTestInput):
+    """测试连接：始终返回 200 结构（ok=false 便于前端展示，不弹 4xx）。"""
+    return integrations.test_provider(
+        kind,
+        payload.preset,
+        payload.model,
+        api_key=payload.api_key,
+        base_url=payload.base_url,
+        allow_insecure=payload.allow_insecure,
+    )
+
+
 @router.post("/api/jobs/{job_id}/images/generate")
 def job_images_generate(job_id: int, payload: ImageGenerateInput):
     job = _owned_job(job_id)
