@@ -4,7 +4,7 @@
 > 版本：V4.0  
 > 日期：2026-11-16  
 > 适用产品：即创 · 小红书自主化运营平台  
-> 当前代码基线：tag **`r17-baseline`**（指向包含本行修订的那个提交；`git rev-parse --short r17-baseline` 可核对）。历史基线：`a16ec42`（R16 文档收尾）、`171c36d`（R16 隔离修复）、`5075cc6`（R14 收尾）。**不写死哈希**：写在文档里的哈希会被提交本身改掉，写死即必然过期；该 tag 指向 R17 验收树，之后若仅有文档修订提交，不改基线结论；schema **29**（R13 已落地：移除 `content_assets.has_ai_label` 列；本机真实库已完成 28→29 迁移与前后比对，迁移前备份 `data/backups/pre-migration-20261124-111919/`）；用例 **1088**（R18 收尾 `pytest tests --collect-only -q` 实测；并行 `-n 4` 两轮 986 passed 为 R14 冻结时记录，当时 collected=986；R15 加 `publish_accounts` 后 989；R18 加供应商配置后 1088）；路由 **154**（GET 74 + 写 80）；写路由 **80**（访问控制覆盖 80/80）；敏感规则 **33**；宽泛异常 **179**（silent 3 / annotated 46 / handled 130，`scripts/audit_broad_except.py` 实测）。基线随每次发布更新。  
+> 当前代码基线：tag **`r17-baseline`**（指向包含本行修订的那个提交；`git rev-parse --short r17-baseline` 可核对）。历史基线：`a16ec42`（R16 文档收尾）、`171c36d`（R16 隔离修复）、`5075cc6`（R14 收尾）。**不写死哈希**：写在文档里的哈希会被提交本身改掉，写死即必然过期；该 tag 指向 R17 验收树，之后若仅有文档修订提交，不改基线结论；schema **29**（R13 已落地：移除 `content_assets.has_ai_label` 列；本机真实库已完成 28→29 迁移与前后比对，迁移前备份 `data/backups/pre-migration-20261124-111919/`）；用例 **1088**（R18 收尾 `pytest tests --collect-only -q` 实测；并行 `-n 4` 两轮 986 passed 为 R14 冻结时记录，当时 collected=986；R15 加 `publish_accounts` 后 989；R18 加供应商配置后 1088）；路由 **154**（GET 74 + 写 80）；写路由 **80**（访问控制覆盖 80/80）；敏感规则 **34**；宽泛异常 **179**（silent 3 / annotated 46 / handled 130，`scripts/audit_broad_except.py` 实测）。基线随每次发布更新。  
 > 基线口径：HEAD / 未提交数 / `SCHEMA_VERSION` / 用例数均按发布时实测填写，基线随每次发布更新。  
 > 本文范围：只定义问题、目标、五阶段需求、验收标准与排期；不包含本轮代码改动。
 
