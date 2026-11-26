@@ -54,7 +54,6 @@ def _style() -> dict[str, Any]:
         return {}
     return style
 
-
 def _model_name(workspace: dict[str, Any]) -> str:
     providers = workspace.get("providers") or {}
     for kind in ("vlm", "llm"):
