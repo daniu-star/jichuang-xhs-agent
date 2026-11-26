@@ -138,6 +138,29 @@ Playwright 未安装、Chromium 内核不可用。建议每次启动前先跑 `-
   Linux/macOS 用 `.venv/bin/python`。跨系统的 `.venv` 无法执行，诊断会明确提示，
   启动脚本会回退到系统 Python 并说明回退原因。
 
+## 模型服务商配置（R18：不止 360 智脑）
+
+设置面板里的「模型服务商」分 LLM / VLM / 图像三类，每类一张卡：**选服务商 → 选模型 → 填 API Key → 点「测试连接」→ 保存**。接口地址、协议、模型清单都藏在预设里，用户不需要知道 base_url。
+
+内置预设（`app/services/provider_registry.py` 的 `PRESETS`）：
+
+| 预设 | 接口地址 | LLM | VLM | 图像 |
+| --- | --- | --- | --- | --- |
+| `360`（默认） | `https://api.360.cn/v1` | `bytedance/doubao-seed-2-1-pro` | `google/gemini-3.8-flash` | `openai/gpt-image-2.5-sunburst`、`openai/gpt-image-2.5-flare` |
+| `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat`、`deepseek-reasoner` | — | — |
+| `openai` | `https://api.openai.com/v1` | `gpt-5.1`、`gpt-5.1-mini`、`gpt-4.1` | `gpt-5.1`、`gpt-4.1-mini` | `gpt-image-2.5` |
+| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-max`、`qwen-plus` | `qwen-vl-max` | `wanx2.1-t2i-turbo` |
+| `custom` | 自己填（Ollama / LM Studio / 任何 OpenAI 兼容网关） | 手填 | 手填 | 手填 |
+
+- 配置写在 `data/workspace.json`（v3）。旧 v2 文件在**内存里**升级，不写盘、不改网络行为；用户第一次点保存才落盘。
+- 密钥优先级：**请求级覆盖 > 用户配置 > 平台环境变量 > 内置默认**。平台托管（`JICHUANG_360_API_KEY` 等）时界面只读并显示「（由平台提供）」，用户自填时用 Windows DPAPI 加密后落盘，任何接口都不回显明文，只显示末 4 位提示。
+- 改 `JICHUANG_FORCE_ENV=1` 可恢复旧行为（环境变量强制覆盖用户配置）。
+- 「测试连接」：LLM/VLM 发一次 `max_tokens=1` 的最小对话（VLM 带 1×1 PNG），图像只 `GET {base}/models`（不花钱生成）；结果恒为 200，返回 `ok` 与分类错误码（`auth` / `model` / `base_url` / `rate_limit` / `timeout` / `http` / `unsupported_protocol`），不落盘、不记响应体。测试结果不写进配置文件，保存时会清空旧结果。
+- 安全边界（R18 加固，`tests/test_provider_ssrf.py`、`tests/test_provider_security.py` 有回归）：默认只允许 https；`http` 仅放行 loopback（`127.0.0.1` / `localhost` / `::1`）与显式 `allow_insecure`；云元数据地址（`169.254.0.0/16`、`fd00:ec2::254`、`100.100.100.200`、含 `metadata` 的主机）**永久拒绝**；内网段（RFC1918 / CGNAT / ULA）需要显式开关；请求前复核 DNS 解析结果，且**不跟随任何 3xx 重定向**；拒绝 URL 内嵌凭据。
+- 本期只实现 `openai-chat` 与 `openai-images` 两种协议；`anthropic-messages`、`gemini-generate` 留了枚举位，调用时明确报「该协议暂未支持」，不会发出去。
+- 已知限制：测试端点没有节流；`data/workspace.json` 在 Windows 上 `0o600` 不会真的变成 ACL（DPAPI 已保证机密性）；托管模式的末 4 位提示固定为「（由平台提供）」。
+- 设计与接口合同见 `docs/供应商配置设计.md`；UI 截图在 `loop/rounds/R18/shots/`。
+
 ## Gemini / ChatGPT 网页版
 
 1. 在“选题策划”创建内容任务，并进入“内容工厂”；
@@ -413,7 +436,7 @@ python scripts\migrate_cookies.py --restore-latest   # 需要回滚时执行（�
 - 判据：`classification=profile_in_use`；底层是 Chromium `exitCode=21`（`CHROME_RESULT_CODE_PROFILE_IN_USE`），通常是同账号上一场发布会话仍持有 `browser-profile`。
 - 产品行为：在**累计最多 15s** 的等待窗口内轮询 profile 锁释放（每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。（常量：`LAUNCH_PROFILE_IN_USE_ATTEMPTS=3`、`LAUNCH_PROFILE_WAIT_SECONDS=15.0`、`LAUNCH_PROFILE_WAIT_POLL_SECONDS=0.5`。）
 - 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
-- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复，**不代表启动失败不会再发生**。R14 冻结（`5075cc6`）时 `pytest tests --collect-only -q` 实测 **986 例**，并行 `-n 4 --dist loadscope` 两轮 **986 passed / 0 failed**（`305.06s`，树 `13cb3c2`；`336.12s`，树 `5075cc6`）；R15 加入 `publish_accounts` health 组件后 collected=**989**（新增 3 例），该数字不回溯套用到 R14 的两次并行结果；R13 的 973 与 620.33s 为历史记录。历史记录：R13 收尾（`9cbe79b`）串行全量 973 passed / 0 failed（620.33s）、并行 `-n 4` 两段全绿（308.48s / 384.22s，证据 `/d/tmp/qa_r13_parallel2.log` + `.xml`）。Playwright 同步栈卡死仍未定因：R15 起在冷启动全量中多次复现（94% 处 `[gw1] node down: Not properly terminated`，或停在 `playwright/sync_api` → asyncio `_poll`），但**同树紧接第二轮常整轮通过**（`989 passed in 275.59s`）。两种现象共存，证据见 `loop/rounds/R15/qa.md`；本文件**不写“已修复”**。R17 冻结树（tag `r17-baseline` = `469da76`，`git status` 空）上三次运行都有**原始日志**（`loop/rounds/R17/`）：全量①`989 passed in 596.48s`、反序串行（87 个 `tests/test_*.py` 逆序）`977 passed in 519.12s`、全量②`989 passed in 706.23s`，均 `EXIT=0`、均跑到 `[100%]`。R16 期间记录的 `977/536.16s` 与 `989/836.39s` **未留归档日志**，只作过程参考。仍未消除的是**并行/冷启动**下的 `[gw1] node down`（未定因），并行基线以 `-n 4 --dist loadscope` 为准。
+- 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复，**不代表启动失败不会再发生**。R14 冻结（`5075cc6`）时 `pytest tests --collect-only -q` 实测 **986 例**，并行 `-n 4 --dist loadscope` 两轮 **986 passed / 0 failed**（`305.06s`，树 `13cb3c2`；`336.12s`，树 `5075cc6`）；R15 加入 `publish_accounts` health 组件后 collected=**989**（新增 3 例），该数字不回溯套用到 R14 的两次并行结果；R13 的 973 与 620.33s 为历史记录。历史记录：R13 收尾（`9cbe79b`）串行全量 973 passed / 0 failed（620.33s）、并行 `-n 4` 两段全绿（308.48s / 384.22s，证据 `/d/tmp/qa_r13_parallel2.log` + `.xml`）。Playwright 同步栈卡死仍未定因：R15 起在冷启动全量中多次复现（94% 处 `[gw1] node down: Not properly terminated`，或停在 `playwright/sync_api` → asyncio `_poll`），但**同树紧接第二轮常整轮通过**（`989 passed in 275.59s`）。两种现象共存，证据见 `loop/rounds/R15/qa.md`；本文件**不写“已修复”**。R17 冻结树（tag `r17-baseline` = `469da76`，`git status` 空）上三次运行都有**原始日志**（`loop/rounds/R17/`）：全量①`989 passed in 596.48s`、反序串行（87 个 `tests/test_*.py` 逆序）`977 passed in 519.12s`、全量②`989 passed in 706.23s`，均 `EXIT=0`、均跑到 `[100%]`。R16 期间记录的 `977/536.16s` 与 `989/836.39s` **未留归档日志**，只作过程参考。仍未消除的是**并行/冷启动**下的 `[gw1] node down`（未定因），并行基线以 `-n 4 --dist loadscope` 为准。R18 收尾（多供应商模型配置）后 `pytest tests --collect-only -q` 实测 collected=**1088**；R18 的单进程全量证据与已知挂死现象见 `loop/rounds/R18/README.md`。
 - health 组件（R15 起）：`/api/health` 返回 9 个组件，新增 `publish_accounts`（`{"status":"ok|degraded|missing|unknown","accounts":N,"ready":M}`，只给计数与状态枚举，不含昵称/路径/Cookie 值；读失败记 `LOGGER.warning` 并降级为 `unknown`，不冒充“没账号”）。
 - 异常处理口径（B 维，实测）：`python scripts/audit_broad_except.py` 输出 **总数 179 / silent 3 / annotated 46 / handled（未标注）130**；关键路径 silent 0，边界层为显式白名单（`app/services/error_logging.py`）。
 
