@@ -205,6 +205,33 @@ def test_gate_blocks_duplicate_content():
     assert recheck["can_publish"] is False
 
 
+def test_dry_run_preview_does_not_count_as_duplicate():
+    """演练预览不提交发布，也不应阻塞同一内容随后的真实发布。"""
+    job = _make_job("阶段四演练不占重复", "用于验证演练会话不阻塞真实发布的正文。")
+    gate = content_gate.evaluate(job["id"])
+    assert gate["can_publish"] is True
+    dry_id = "dry-dup-" + uuid.uuid4().hex
+    try:
+        with connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO publish_sessions
+                (id, content_job_id, status, image_paths, message,
+                 created_at, updated_at, content_hash, mode)
+                VALUES (?, ?, 'ready_for_confirmation', '[]', '演练预览',
+                        ?, ?, ?, 'dry_run')
+                """,
+                (dry_id, job["id"], utc_now(), utc_now(), gate["content_hash"]),
+            )
+        recheck = content_gate.evaluate(job["id"])
+        duplicate = next(item for item in recheck["checks"] if item["code"] == "duplicate")
+        assert duplicate["status"] == content_gate.PASS
+        assert recheck["can_publish"] is True
+    finally:
+        with connect() as conn:
+            conn.execute("DELETE FROM publish_sessions WHERE id = ?", (dry_id,))
+
+
 def test_gate_blocks_copied_observed_title():
     with connect() as conn:
         conn.execute(
@@ -414,6 +441,9 @@ def test_unknown_result_requires_human_and_never_retries():
     assert resolved["status"] == "published"
     assert resolved["resolution"] == "published"
     assert resolved["resolved_by"] == "运营负责人"
+    # 人工核对 published 必须落到四态 confirmed，否则 status 与 result_state 口径分裂。
+    assert resolved["result_state"] == "confirmed"
+    assert resolved["resolution_source"] == "manual_verification"
     with pytest.raises(publishing.PublishError):
         publishing.resolve_unknown(
             "unknown-session-1", "not_published", resolved_by="运营负责人"

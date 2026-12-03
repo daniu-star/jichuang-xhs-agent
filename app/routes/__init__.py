@@ -6,6 +6,7 @@ from pathlib import Path
 # 注册顺序与原 main.py 中的出现顺序保持一致的域优先序；
 # 同一 router 内部的顺序就是原文件里的顺序，静态路径先于参数路径的规则不受影响。
 MODULE_ORDER = (
+    "capability",
     "content",
     "xhs",
     "accounts",

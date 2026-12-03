@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>本地模拟创作者发布页（creator 流程契约）</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 24px; }
+  .user-info { display: inline-block; padding: 4px 8px; border: 1px solid #ddd; }
+  .creator-tab { display: inline-block; padding: 6px 12px; border: 1px solid #ccc; margin-right: 8px; }
+  .editor { border: 1px solid #ccc; min-height: 120px; padding: 8px; width: 520px; }
+  #title-input { width: 520px; }
+  xhs-publish-btn { display: inline-block; margin-top: 16px; }
+</style>
+</head>
+<body>
+<div class="user-info"><img class="user_avatar" src="/avatar.png" width="20" height="20" /> #mock账号# </div>
+<div>
+  <div class="creator-tab" data-hp-bound="1">上传图文</div>
+  <div class="creator-tab" data-hp-bound="1">上传视频</div>
+</div>
+<div id="upload-box">
+  <input id="image-input" type="file" accept="image/png,image/jpeg" multiple />
+  <div id="previews"></div>
+  <div id="count-hint"></div>
+</div>
+<div>
+  <input id="title-input" class="d-text" type="text" placeholder="填写标题会有更多赞哦" />
+  <div id="editor" class="tiptap ProseMirror" contenteditable="true"></div>
+</div>
+<xhs-publish-btn id="publish-host" submit-disabled="false" submit-loading="false"></xhs-publish-btn>
+<p id="mock-log">mock state: init</p>
+
+<script>
+  const scenario = new URLSearchParams(location.search).get('scenario') || 'ok';
+  const log = (message) => { document.getElementById('mock-log').textContent = 'mock state: ' + message; };
+  log('scenario:' + scenario);
+  const host = document.getElementById('publish-host');
+
+  if (scenario === 'disabled') {
+    host.setAttribute('submit-disabled', 'true');
+  }
+  if (scenario === 'loading') {
+    host.setAttribute('submit-loading', 'true');
+  }
+  if (scenario === 'missing') {
+    host.remove();
+  } else {
+    // 模拟线上 closed shadow root：CDP pierce 可见，普通 locator 穿透不了。
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const button = document.createElement('button');
+    button.className = 'bg-red';
+    button.textContent = '发布笔记';
+    button.style.cssText = 'width:160px;height:48px;background:#ff2e4d;color:#fff;border:0;border-radius:8px;cursor:pointer;';
+    shadow.appendChild(button);
+    button.addEventListener('click', async () => {
+      log('clicked-once');
+      try {
+        const response = await fetch('/web_api/sns/v2/note', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scenario: scenario,
+            title: (document.getElementById('title-input') || {}).value || '',
+            text: (document.getElementById('editor') || {}).innerText || '',
+            images: document.querySelectorAll('#previews img').length,
+          }),
+        });
+        log('post-status:' + response.status);
+      } catch (error) {
+        log('post-failed:' + error);
+      }
+    });
+  }
+
+  document.getElementById('image-input').addEventListener('change', (event) => {
+    const files = Array.from(event.target.files || []);
+    const previews = document.getElementById('previews');
+    previews.innerHTML = files.map((file) => '<img class="img preview" src="' + URL.createObjectURL(file) + '" width="80" />').join('');
+    document.getElementById('count-hint').textContent = files.length + '/18';
+    log('images:' + files.length);
+  });
+
+  document.querySelectorAll('.creator-tab').forEach((tab) => {
+    tab.addEventListener('click', () => { log('tab:' + tab.textContent); });
+  });
+</script>
+</body>
+</html>

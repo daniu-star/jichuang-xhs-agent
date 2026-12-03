@@ -3473,11 +3473,20 @@ function startCollectionLoginPolling(){
       if(hint)hint.textContent=collectionLoginLabel(data.status)+(data.account_label?` · ${data.account_label}`:"");
       if(!data.terminal)return;
       stopPolling("collectionLogin");
-      if(data.activated){
+      let result=data;
+      if(data.status==="completed"){
+        try{
+          result=await api("/api/login-accounts/collection/login/confirm",{method:"POST",body:"{}"});
+        }catch(error){
+          toast(`采集账号保存失败：${error.message}`,true);
+          return;
+        }
+      }
+      if(result.activated){
         toast("采集账号已保存并切换");
         await loadLoginAccounts();loadCookieStatus();loadHealth();
       }else{
-        toast(data.message||"采集账号登录未完成",true);
+        toast(result.message||"采集账号登录未完成",true);
       }
     }catch(e){stopPolling("collectionLogin");toast(e.message,true);}
   },2000);

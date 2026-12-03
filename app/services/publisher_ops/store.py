@@ -27,6 +27,7 @@ def _insert_active_session(
     experiment_id: str | None,
     asset_manifest_json: str,
     publish_form: str,
+    is_sandbox: bool = False,
 ) -> bool:
     """原子插入进行中会话：BEGIN IMMEDIATE 先拿写锁，再执行 NOT EXISTS。
 
@@ -44,8 +45,9 @@ def _insert_active_session(
             f"""
             INSERT INTO publish_sessions
             (id, content_job_id, status, image_paths, message, created_at, updated_at,
-             content_hash, version_id, experiment_id, asset_manifest_json, publish_form)
-            SELECT ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?
+             content_hash, version_id, experiment_id, asset_manifest_json, publish_form,
+             is_sandbox)
+            SELECT ?, ?, 'starting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             WHERE NOT EXISTS (
                 SELECT 1 FROM publish_sessions WHERE status IN ({placeholders})
             )
@@ -62,6 +64,7 @@ def _insert_active_session(
                 experiment_id,
                 asset_manifest_json,
                 publish_form,
+                1 if is_sandbox else 0,
                 *ACTIVE_SESSION_STATUSES,
             ),
         )
@@ -116,6 +119,26 @@ def list_assets(content_job_id: int) -> list[dict[str, Any]]:
             if path.is_file()
         ]
 
+def _worker_regresses_finished(worker_status: str, row_status: str) -> bool:
+    """worker 的非终态状态不得把 DB 已终态会话拉回（时间戳异常时的兜底守卫）。"""
+    if row_status not in content_gate.FINISHED_SESSION_STATUSES:
+        return False
+    return str(worker_status or "") not in content_gate.FINISHED_SESSION_STATUSES
+
+
+def _worker_status_is_stale(worker_updated: str, row_updated: str) -> bool:
+    """worker status.json 比 DB 行旧时视为过期，禁止读取路径回退人工终态。"""
+    from datetime import datetime
+
+    try:
+        worker_dt = datetime.fromisoformat(str(worker_updated))
+        row_dt = datetime.fromisoformat(str(row_updated))
+    except (TypeError, ValueError):
+        return False
+    if (worker_dt.tzinfo is None) != (row_dt.tzinfo is None):
+        return False
+    return worker_dt <= row_dt
+
 def _sync_worker_status(session_id: str) -> None:
     session_dir = _session_dir(session_id)
     status_path = session_dir / "status.json"
@@ -134,9 +157,33 @@ def _sync_worker_status(session_id: str) -> None:
         return
     with connect() as conn:
         current = conn.execute(
-            "SELECT status FROM publish_sessions WHERE id = ?", (session_id,)
+            "SELECT status, updated_at FROM publish_sessions WHERE id = ?", (session_id,)
         ).fetchone()
+        if current and _worker_regresses_finished(
+            status.get("status", ""), current["status"]
+        ):
+            return
+        if current and _worker_status_is_stale(status.get("updated_at", ""), current["updated_at"]):
+            # 人工 resolve 之后的 DB 行比 worker 的旧 status.json 新：读取路径不得回退
+            # result_state/resolution_source（否则 GET 会话会把 confirmed 改回 unresolved）。
+            return
         if current and current["status"] in content_gate.FINISHED_SESSION_STATUSES:
+            # 工作进程可能比 DB 晚一步写结果四态：终态会话也要补账，但不改既有状态。
+            conn.execute(
+                """
+                UPDATE publish_sessions
+                   SET result_state = COALESCE(NULLIF(?, ''), result_state),
+                       resolution_source = COALESCE(NULLIF(?, ''), resolution_source),
+                       updated_at = ?
+                 WHERE id = ?
+                """,
+                (
+                    status.get("result_state", ""),
+                    status.get("resolution_source", ""),
+                    status.get("updated_at", utc_now()),
+                    session_id,
+                ),
+            )
             return
         conn.execute(
             """
@@ -148,7 +195,9 @@ def _sync_worker_status(session_id: str) -> None:
                 worker_version = COALESCE(NULLIF(?, ''), worker_version),
                 creator_name = COALESCE(NULLIF(?, ''), creator_name),
                 creator_avatar = COALESCE(NULLIF(?, ''), creator_avatar),
-                publish_form = COALESCE(NULLIF(?, ''), publish_form)
+                publish_form = COALESCE(NULLIF(?, ''), publish_form),
+                result_state = COALESCE(NULLIF(?, ''), result_state),
+                resolution_source = COALESCE(NULLIF(?, ''), resolution_source)
             WHERE id = ?
             """,
             (
@@ -163,6 +212,8 @@ def _sync_worker_status(session_id: str) -> None:
                 status.get("creator_name", ""),
                 status.get("creator_avatar", ""),
                 status.get("publish_form", ""),
+                status.get("result_state", ""),
+                status.get("resolution_source", ""),
                 session_id,
             ),
         )

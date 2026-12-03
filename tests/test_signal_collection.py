@@ -6,6 +6,12 @@ from fastapi.testclient import TestClient
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def _collection_identity(monkeypatch):
+    """采集闸门要求 a1 + web_session；测试只需要“身份就绪”，不需要真 Cookie。"""
+    monkeypatch.setenv("XHS_COOKIES", "a1=test-device; web_session=test-session")
+
+
 @pytest.fixture()
 def local_client():
     with TestClient(app, client=("127.0.0.1", 50000)) as client:

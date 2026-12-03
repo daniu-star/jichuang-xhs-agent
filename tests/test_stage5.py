@@ -555,6 +555,11 @@ def test_stability_report_has_all_observation_metrics():
 
 
 def test_frequency_expansion_requires_clean_observation_window():
+    # 同一模块内前面的用例会留下发布会话/动作日志；这里要验证的是“干净的
+    # 观察窗口”，先显式清空，否则测到的是别的用例的残留。
+    with connect() as conn:
+        for table in ("publish_sessions", "action_logs", "stability_snapshots"):
+            conn.execute(f"DELETE FROM {table}")
     current = behavior.frequency_expansion_allowed()
     if not current["allowed"]:
         assert current["status"] in {"insufficient", "degraded"}

@@ -121,7 +121,7 @@ class UsersMixin:
                 self._remember_outcome(result, operation="fetch_user_notes")
                 return result
             except Exception as exc:  # noqa: BLE001 - 统一转成带分类的连接器错误
-                self._reset_client()
+                # 不再无条件重建 client（T3.3）：重建会换设备标识，放大风控面。
                 raise self._as_connector_error(exc, stage="fetch_list") from exc
 
     def fetch_user_profile(self, platform_user_id: str) -> dict[str, Any]:
@@ -176,5 +176,5 @@ class UsersMixin:
                     "likes_total": _pick(info, "liked", "likes_total", default=None),
                 }
             except Exception as exc:  # noqa: BLE001
-                self._reset_client()
+                # 同上：失败不重置设备身份。
                 raise self._as_connector_error(exc, stage="fetch_detail") from exc

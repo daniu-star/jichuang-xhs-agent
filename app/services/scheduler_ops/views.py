@@ -224,6 +224,13 @@ class Scheduler:
         self._thread: threading.Thread | None = None
 
     def tick(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        # 等待登录的发布会话会占用账号与发布锁；每个 tick 顺带回收超时会话。
+        try:
+            from app.services.publishing_ops import lifecycle
+
+            lifecycle.expire_waiting_login_sessions()
+        except Exception as exc:  # noqa: BLE001 - 清理失败不能拖垮调度
+            LOGGER.warning("回收等待登录会话失败：%s", type(exc).__name__)
         return run_due(
             now, worker_id=self.worker_id, lease_seconds=self.lease_seconds
         )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 import json
+from datetime import datetime, timedelta, timezone
 
 from app.config import settings
 from app.db import connect, utc_now
@@ -13,6 +14,10 @@ from app.services.publishing_ops.accounts_binding import _session_account_profil
 from app.services.publishing_ops.config import LOGGER, PublishError, RESOLUTION_TARGET_STATUS, UNKNOWN_RESOLUTIONS
 from app.services.publishing_ops.prepare import _bind_session_run
 from app.services.publishing_ops.recovery_tasks import create_recovery_tasks
+from app.services.xhs_capability.contracts import RESULT_CONFIRMED, RESULT_FAILED
+
+# 等待人工登录的会话最多占用账号 30 分钟；超时后转 failed，锁由会话终态回收。
+WAITING_LOGIN_TIMEOUT_MINUTES = 30
 
 def confirm(
     session_id: str, *, creator_confirmed: bool = False, creator_name: str = ""
@@ -196,6 +201,33 @@ def switch_browser_account(session_id: str) -> dict[str, Any]:
     )
     return get_publish_session(session_id)
 
+def expire_waiting_login_sessions(
+    *, timeout_minutes: int = WAITING_LOGIN_TIMEOUT_MINUTES
+) -> int:
+    """把超时未登录的 waiting_login 会话转成 failed，避免永久占账号与锁。"""
+    minutes = max(1, int(timeout_minutes))
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+    expired = 0
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM publish_sessions WHERE status = 'waiting_login'"
+            " AND COALESCE(updated_at, created_at) < ?",
+            (cutoff,),
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE publish_sessions SET status = 'failed',"
+                " message = '等待登录超时：请重新发起发布并登录账号',"
+                " result_state = ?, resolution_source = 'waiting_login_timeout',"
+                " updated_at = ? WHERE id = ?",
+                (RESULT_FAILED, utc_now(), row["id"]),
+            )
+            expired += 1
+    if expired:
+        LOGGER.warning("回收了 %d 个等待登录超时的发布会话", expired)
+    return expired
+
+
 def cancel(session_id: str) -> dict[str, Any]:
     # 先取会话：不存在时保持既有 404 语义，也避免对未知会话写 run_id
     get_publish_session(session_id)
@@ -231,12 +263,16 @@ def resolve_unknown(
     correlation_id = binding["correlation_id"]
     now = utc_now()
     target = RESOLUTION_TARGET_STATUS[resolution]
+    # 人工核对同样要落到四态，否则 status=published 而 result_state 仍为 unresolved，
+    # 会让账本口径自相矛盾（v30 四态与 status 必须一致）。
+    result_state = RESULT_CONFIRMED if resolution == "published" else RESULT_FAILED
     with connect() as conn:
         conn.execute(
             """
             UPDATE publish_sessions
             SET status = ?, resolution = ?, resolved_by = ?, resolved_at = ?,
-                resolution_note = ?, message = ?, updated_at = ?
+                resolution_note = ?, message = ?, result_state = ?,
+                resolution_source = ?, updated_at = ?
             WHERE id = ?
             """,
             (
@@ -246,6 +282,8 @@ def resolve_unknown(
                 now,
                 note,
                 f"人工核对：{resolution}",
+                result_state,
+                "manual_verification",
                 now,
                 session_id,
             ),

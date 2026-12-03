@@ -8,6 +8,7 @@ from app.config import settings
 from app.db import connect
 from app.services import behavior, content_gate, publish_accounts, run_context, security_events
 from app.services.publisher import fail_session, prepare_publish
+from app.services.xhs_capability import gate as capability_gate
 from app.services.publishing_ops.accounts_binding import _write_account_binding, resolve_publish_account
 from app.services.publishing_ops.config import GRAY_MODES, LOGGER, PublishError
 from app.services.publishing_ops.experiments import slot_status
@@ -16,24 +17,26 @@ from app.services.publishing_ops.experiments import slot_status
 
 
 def _release_finished_publish_locks() -> int:
-    """清掉对应会话已结束的发布锁，避免历史锁阻塞新任务。"""
+    """清掉对应会话已「终态结束」的发布锁，避免历史锁阻塞新任务。
+
+    旧实现把所有不在 ACTIVE 列表里的状态都当成已结束，waiting_login /
+    paused_login / result_unknown 也会被提前删锁，导致同一账号并发发布。
+    """
     released = 0
     with connect() as conn:
         rows = conn.execute(
             "SELECT lock_key, task_id FROM task_locks WHERE task_type = 'publish'"
         ).fetchall()
         for row in rows:
-            placeholders = ",".join("?" for _ in content_gate.ACTIVE_SESSION_STATUSES)
-            active = conn.execute(
-                f"SELECT status FROM publish_sessions WHERE id = ?"
-                f" AND status IN ({placeholders})",
-                (row["task_id"], *content_gate.ACTIVE_SESSION_STATUSES),
+            session = conn.execute(
+                "SELECT status FROM publish_sessions WHERE id = ?", (row["task_id"],)
             ).fetchone()
-            if not active:
-                conn.execute(
-                    "DELETE FROM task_locks WHERE lock_key = ?", (row["lock_key"],)
-                )
-                released += 1
+            if session and str(session["status"]) not in content_gate.FINISHED_SESSION_STATUSES:
+                continue
+            conn.execute(
+                "DELETE FROM task_locks WHERE lock_key = ?", (row["lock_key"],)
+            )
+            released += 1
     return released
 
 def _bind_session_run(session_id: str) -> dict[str, str]:
@@ -106,7 +109,11 @@ def prepare(
             extra={"correlation_id": correlation_id},
         )
         raise PublishError("只读灰度期间只能演练，不能正式发布")
-    unbound_browser = bool(mode == "live" and allow_unbound and not account_id.strip())
+    # 演练（dry_run）只填表截图、不点击发布，允许沿用本机已登录浏览器，不应被
+    # Creator Cookie 检查挡住（T2.3 验收时 dry_run 因只对 live 放行而不可达）。
+    unbound_browser = bool(
+        mode in {"dry_run", "live"} and allow_unbound and not account_id.strip()
+    )
     saved_account_key = str(account_key or "").strip() if unbound_browser else ""
     if saved_account_key:
         saved_snapshot = publish_accounts.load_snapshot(saved_account_key)
@@ -123,9 +130,13 @@ def prepare(
             "bound": bool(account_id),
             "sandbox": settings.sandbox_publish,
             "reason": (
-                "启动浏览器后由用户确认账号"
-                if unbound_browser
-                else "演练模式不校验账号身份"
+                "演练预览：沿用本机已登录浏览器，不提交发布"
+                if unbound_browser and mode == "dry_run"
+                else (
+                    "启动浏览器后由用户确认账号"
+                    if unbound_browser
+                    else "演练模式不校验账号身份"
+                )
             ),
             "blockers": [],
         }
@@ -148,6 +159,20 @@ def prepare(
         raise PublishError(
             "发布前检查未通过：" + "；".join(item["detail"] for item in gate["blocking"])
         )
+    # 能力层：未关闭的风控/冷却期间不允许继续自动发布（任务书 C2/T2.4）。
+    # 这里只拦真实发布；dry_run 预览与沙盒演练不触发真实平台请求。
+    if not settings.sandbox_publish and mode != "dry_run":
+        risk = capability_gate.check_publish_gate(account_id=account_id)
+        if risk.blocked:
+            LOGGER.warning(
+                "发布会话被风控账本阻断 content_job_id=%s account_id=%s detail=%s correlation_id=%s",
+                content_job_id,
+                account_id,
+                risk.details.get("risk", {}),
+                correlation_id,
+                extra={"correlation_id": correlation_id},
+            )
+            raise PublishError("风控未关闭，已阻止发布：" + risk.reason)
     slot = slot_status()
     # 账号还没确认时没有稳定的 account_id，先不做频率/预算判定；确认账号后再发布。
     frequency_enforced = (

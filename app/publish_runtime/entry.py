@@ -215,7 +215,7 @@ def main(session_id: str) -> None:
                         target=saved_key,
                         detail={"count": len(saved_cookies)},
                     )
-                elif account_key:
+                elif saved_key:
                     # 用户明确选择了已保存账号，不能静默回退到当前浏览器/全局 Cookie。
                     write_status(
                         session_dir,
@@ -226,13 +226,34 @@ def main(session_id: str) -> None:
                     context.close()
                     return
                 else:
-                    global_cookies = cookie_items(settings.xhs_cookies)
-                    context.add_cookies(global_cookies)
-                    act(
-                        "open",
-                        "inject_cookies",
-                        detail={"count": len(global_cookies)},
-                    )
+                    # 不再回退全局 Cookie：全局登录态可能属于另一个账号，
+                    # 静默使用会把 A 的内容发到 B 账号（基线审计 P0-8）。
+                    if allow_unbound:
+                        # 首次发布（unbound/dry_run）没有已保存快照：快照只在发布成功
+                        # 读取身份后才写入，此处 fail-closed 会形成死锁（无快照→不启动
+                        # 浏览器→永远读不到身份）。allow_unbound 下沿用已登录的持久化
+                        # Profile，不注入账号级或全局 Cookie。
+                        act(
+                            "open",
+                            "inject_account_cookies_skipped_unbound",
+                            detail={"profile": profile_dir.name},
+                        )
+                        LOGGER.warning(
+                            "未绑定账号且无已保存登录态，allow_unbound 允许继续："
+                            "沿用已登录的浏览器 Profile（%s，默认 data/browser-profile），"
+                            "不注入全局 Cookie",
+                            profile_dir,
+                        )
+                    else:
+                        act("open", "inject_account_cookies_missing", ok=False)
+                        write_status(
+                            session_dir,
+                            "failed",
+                            "未找到与本次发布绑定的账号登录态：请先在发布中心绑定账号并保存 Cookie",
+                            error_stage="inject_account_cookies",
+                        )
+                        context.close()
+                        return
             page = context.pages[0] if context.pages else context.new_page()
 
             # 步骤0：打开入口；真实模式直达创作者发布页，沙盒使用本地模拟站点
@@ -268,6 +289,7 @@ def main(session_id: str) -> None:
                     mode=mode,
                     publish_form=publish_form,
                     allow_unbound=allow_unbound,
+                    account_id=account_id or account_key,
                     act=act,
                     stop_for=stop_for,
                 )

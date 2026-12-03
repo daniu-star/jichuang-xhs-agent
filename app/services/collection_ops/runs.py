@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -152,10 +153,21 @@ _CAPTCHA_TOKENS: tuple[str, ...] = (
     "captcha",
     "验证码",
     "要求完成验证",
+    "请完成验证",
+    "安全验证",
     "人机验证",
+    "拖动滑块",
+    "滑块验证",
     "verify code",
     "verify_code",
 )
+
+# 平台风控业务码：只认 code/status_code/error_code 字段或「风控/拦截 + 数字」组合，
+# 避免把笔记 ID 里恰好的 461/471 当风控。
+_RISK_CODE_RE = re.compile(
+    r'(?i)"?(?:code|status_code|error_code)"?\s*[:=]\s*(461|471|300011)\b'
+)
+_RISK_BARE_RE = re.compile(r"(?:风控|风险|拦截|限制)[^\n]{0,24}\b(461|471|300011)\b")
 _LOGIN_TOKENS: tuple[str, ...] = (
     "login",
     "cookie",
@@ -215,6 +227,8 @@ def classify_failure(message: str | Exception) -> str:
     """
     raw = str(message or "")
     lower = raw.lower()
+    if _RISK_CODE_RE.search(raw) or _RISK_BARE_RE.search(raw):
+        return "captcha"
     if any(token in lower for token in _CAPTCHA_TOKENS):
         return "captcha"
     if any(token in lower or token in raw for token in _LOGIN_TOKENS):
@@ -431,5 +445,48 @@ def finish_run(
             "run_id": str(run_id),
             "correlation_id": str(payload.get("correlation_id") or ""),
         },
+    )
+    return payload
+
+
+def resolve_run(run_id: str, *, note: str = "") -> dict[str, Any]:
+    """人工确认采集结果已处理：把非终态任务收口为 completed，并留审计事件。
+
+    采集失败/暂停后页面只能重跑或删除，「发没发出去、要不要重试」长期悬空；
+    这里给一个人工收口入口，结论写入 security_events 便于事后复核。
+    """
+    current = get_run(run_id)
+    previous_status = str(current.get("status") or "")
+    if previous_status in RUN_TERMINAL:
+        return current
+    now = utc_now()
+    with connect() as conn:
+        conn.execute(
+            "UPDATE collection_runs SET status = ?, finished_at = ?, updated_at = ?"
+            " WHERE id = ?",
+            (RUN_COMPLETED, now, now, run_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO security_events
+            (event_type, account_id, session_id, action, outcome, detail_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "collection_run_resolved",
+                "",
+                run_id,
+                "resolve",
+                "completed",
+                json_dump({"note": note, "previous_status": previous_status}),
+                now,
+            ),
+        )
+    payload = get_run(run_id)
+    LOGGER.info(
+        "采集任务人工收口 run_id=%s previous_status=%s",
+        run_id,
+        previous_status,
+        extra={"run_id": str(run_id)},
     )
     return payload

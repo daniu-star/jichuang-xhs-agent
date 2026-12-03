@@ -3,8 +3,10 @@ setlocal EnableExtensions
 chcp 65001 >nul
 cd /d "%~dp0"
 set "PYTHONIOENCODING=utf-8"
-set "ENABLE_XHS_PUBLISH=true"
-set "XHS_GRAY_MODE=publish"
+rem Safe default: no auto-publish, gray mode read-only (same as .env.example).
+rem To publish, change these two lines or .env explicitly.
+set "ENABLE_XHS_PUBLISH=false"
+set "XHS_GRAY_MODE=readonly"
 rem Versioned URL: http://127.0.0.1:8765/?v=20261106-v5
 set "APP_URL=http://127.0.0.1:8765/?v=20261106-v5"
 title Jichuang - Personal XHS Operations Agent

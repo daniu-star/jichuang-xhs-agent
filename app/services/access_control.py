@@ -69,6 +69,7 @@ SENSITIVE_RULES: tuple[SensitiveRule, ...] = (
     SensitiveRule(("POST",), "/api/xhs/search", "真实采集（调用 Spider_XHS 与 Cookie）"),
     SensitiveRule(("POST",), "/api/xhs/collect", "组合采集（调用 Spider_XHS 与 Cookie）"),
     SensitiveRule(("POST",), "/api/xhs/users/search", "按用户搜索（调用 Spider_XHS 与 Cookie）"),
+    SensitiveRule(("POST",), "/api/capability/risk/ack", "人工确认风控事件（恢复采集的前提）"),
     SensitiveRule(("DELETE",), "/api/collection", "删除采集记录"),
     SensitiveRule(("POST",), "/api/trends", "热点采集、决策与模板确认"),
     SensitiveRule(("POST",), "/api/accounts", "目标账号创建、采集与状态切换"),

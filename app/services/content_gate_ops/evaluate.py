@@ -48,12 +48,15 @@ def _sessions_today(now_iso: str) -> list[dict[str, Any]]:
     return [row_dict(row) for row in rows if row["mode"] != "dry_run"]
 
 def _duplicate_of(content_hash: str) -> dict[str, Any] | None:
+    # dry_run 是演练预览：不提交发布、也不应阻塞同一内容随后的真实发布
+    # （否则「先演练再发布」的标准流程会被自己挡住）。
     placeholders = ",".join("?" for _ in ACTIVE_SESSION_STATUSES)
     with connect() as conn:
         row = conn.execute(
             f"""
             SELECT id, status FROM publish_sessions
             WHERE content_hash = ? AND content_hash != ''
+              AND mode != 'dry_run'
               AND status IN ({placeholders}, 'published', 'result_unknown')
             ORDER BY created_at DESC LIMIT 1
             """,

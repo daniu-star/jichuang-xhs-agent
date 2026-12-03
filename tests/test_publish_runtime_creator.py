@@ -117,9 +117,12 @@ def test_parse_publish_response_reads_top_level_note_id_and_error_field() -> Non
     assert creator_mod._parse_publish_response(body) == (True, "top-level-id", "partial-warning")
 
 
-def test_parse_publish_response_success_code_without_note_id_still_ok() -> None:
-    """平台成功但不回 note_id 时，调用方按成功处理（用页面 URL 兜底）。"""
-    assert creator_mod._parse_publish_response(json.dumps({"code": 0})) == (True, "", "")
+def test_parse_publish_response_success_code_without_note_id_is_not_confirmed() -> None:
+    """平台成功但不回 note_id：不能判“已发布”，只能进结果待核对。"""
+    ok, note_id, message = creator_mod._parse_publish_response(json.dumps({"code": 0}))
+    assert ok is False
+    assert note_id == ""
+    assert message == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -211,9 +214,14 @@ def test_creator_click_publish_returns_false_when_button_never_ready(monkeypatch
 class _RecordingPage:
     def __init__(self) -> None:
         self.handlers: dict[str, object] = {}
+        self.evaluated: list[str] = []
 
     def on(self, event: str, handler) -> None:
         self.handlers[event] = handler
+
+    def evaluate(self, script: str):
+        self.evaluated.append(script)
+        return True
 
 
 def test_watch_publish_api_records_only_post_note_requests() -> None:
@@ -232,7 +240,27 @@ def test_watch_publish_api_records_only_post_note_requests() -> None:
     assert [item["url"] for item in monitor["requests"]] == [note_url]
     assert len(monitor["responses"]) == 1
     assert monitor["responses"][0]["status"] == 200
-    assert len(monitor["responses"][0]["body"]) == 4000
+    # 事件回调不再读 body（同步 Playwright 里读 fetch 响应体会阻塞派发），
+    # 正文由页面内捕获器提供，因此这里是空串。
+    assert monitor["responses"][0]["body"] == ""
+    assert page.evaluated, "未安装页面内发布响应捕获器"
+
+
+def test_publish_capture_entries_reads_page_state_and_survives_closed_page() -> None:
+    class _CapturePage:
+        def __init__(self, entries, error: Exception | None = None) -> None:
+            self.entries = entries
+            self.error = error
+
+        def evaluate(self, script: str):
+            if self.error:
+                raise self.error
+            return self.entries
+
+    entries = creator_mod.publish_capture_entries(_CapturePage([{"url": "u", "status": 200, "body": "b"}]))
+    assert entries == [{"url": "u", "status": 200, "body": "b"}]
+    assert creator_mod.publish_capture_entries(_CapturePage(None, RuntimeError("closed"))) == []
+    assert creator_mod.publish_capture_entries(_CapturePage("not-a-list")) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -250,23 +278,63 @@ class _ResultPage:
 def test_creator_result_reads_note_id_from_url(monkeypatch) -> None:
     monkeypatch.setattr(creator_mod, "time", _Clock())
     page = _ResultPage("https://www.xiaohongshu.com/explore/64f0abc123def4567890ab12")
-    ok, url = creator_mod.creator_result(page, "https://creator.xiaohongshu.com/publish/publish")
-    assert ok is True
-    assert url == "https://www.xiaohongshu.com/explore/64f0abc123def4567890ab12"
+    truth = creator_mod.creator_result(page, "https://creator.xiaohongshu.com/publish/publish")
+    assert truth.state == "confirmed"
+    assert truth.source == "note_id_url"
+    assert truth.platform_url.endswith("/explore/64f0abc123def4567890ab12")
 
 
-def test_creator_result_accepts_success_text(monkeypatch) -> None:
+def test_creator_result_treats_success_text_as_unknown(monkeypatch) -> None:
+    """成功文案只能说明“可能成功”；没有 note_id 前不能记 confirmed（T1.2）。"""
     monkeypatch.setattr(creator_mod, "time", _Clock())
     page = _ResultPage("https://creator.xiaohongshu.com/publish/publish?x=1", text="笔记发布成功")
-    ok, url = creator_mod.creator_result(page, "https://creator.xiaohongshu.com/publish/publish")
-    assert ok is True
-    assert url == "https://creator.xiaohongshu.com/publish/publish?x=1"
+    truth = creator_mod.creator_result(page, "https://creator.xiaohongshu.com/publish/publish")
+    assert truth.state == "unknown_publish_state"
+    assert truth.source == "success_text"
+    assert truth.platform_url == "https://creator.xiaohongshu.com/publish/publish?x=1"
 
 
-def test_creator_result_timeout_returns_original_url(monkeypatch) -> None:
+def test_creator_result_does_not_treat_leaving_publish_page_as_success(monkeypatch) -> None:
+    """登录/风控页也会离开 /publish/publish；不能再据此判“已发布”。"""
+    monkeypatch.setattr(creator_mod, "time", _Clock(step=5.0))
+    original = "https://creator.xiaohongshu.com/publish/publish"
+    page = _ResultPage(
+        "https://creator.xiaohongshu.com/login?redirect=/publish/publish",
+        text="请扫码登录",
+    )
+    truth = creator_mod.creator_result(page, original)
+    assert truth.state == "unknown_publish_state"
+    assert truth.source == "no_confirmation"
+    assert truth.platform_url == original
+
+
+def test_creator_result_timeout_returns_unknown(monkeypatch) -> None:
     monkeypatch.setattr(creator_mod, "time", _Clock(step=5.0))
     original = "https://creator.xiaohongshu.com/publish/publish"
     page = _ResultPage(original, text="请稍候")
-    ok, url = creator_mod.creator_result(page, original)
-    assert ok is False
-    assert url == original
+    truth = creator_mod.creator_result(page, original)
+    assert truth.state == "unknown_publish_state"
+    assert truth.source == "no_confirmation"
+
+
+def test_is_publish_api_only_accepts_post_note_like_endpoints() -> None:
+    base = "https://edith.xiaohongshu.com"
+    assert creator_mod._is_publish_api(base + "/web_api/sns/v2/note", "POST")
+    assert creator_mod._is_publish_api(base + "/web_api/sns/v2/note/publish", "post")
+    assert not creator_mod._is_publish_api(base + "/web_api/sns/v2/note", "GET")
+    assert not creator_mod._is_publish_api(base + "/web_api/sns/v2/feed", "POST")
+    assert not creator_mod._is_publish_api(base + "/api/other", "POST")
+
+
+def test_response_outcome_reads_nested_note_id() -> None:
+    note_id = "0123456789abcdef01234567"
+    body = json.dumps({"success": True, "data": {"note": {"note_id": note_id}}})
+    state, parsed, _ = creator_mod._response_outcome(body)
+    assert state == creator_mod.RESULT_CONFIRMED
+    assert parsed == note_id
+
+
+def test_response_outcome_success_without_note_id_is_unknown() -> None:
+    state, parsed, _ = creator_mod._response_outcome('{"success":true,"data":{}}')
+    assert state == creator_mod.RESULT_UNKNOWN
+    assert parsed == ""

@@ -148,6 +148,8 @@ def test_health_keeps_legacy_fields_and_adds_new_ones():
         # R12：启动门禁作为第 8 个组件暴露（与 scripts/preflight.py --block-on-fail
         # 同一套判定，从上面已采集的 probe 值派生，不新增探测）。集合断言随之扩展，
         # 这是契约显式变更：组件数从 7 → 8。
+        # 能力层：采集身份/风控/HTTP 观测的只读汇总（T2.1/T2.5）
+        "xhs_capability",
         "preflight",
     }
     assert len(payload["correlation_id"]) == 32

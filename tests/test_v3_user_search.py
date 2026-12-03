@@ -5,6 +5,14 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.services import integrations
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _collection_identity(monkeypatch):
+    """用户搜索走采集闸门；这里只验证“身份就绪”后的行为，不需要真 Cookie。"""
+    monkeypatch.setenv("XHS_COOKIES", "a1=test-device; web_session=test-session")
+
 
 def _user(name: str, red_id: str, uid: str, fans: int = 100) -> dict:
     return {

@@ -27,6 +27,8 @@ from app.db_ops import migrations_v2 as _m_migrations_v2
 from app.db_ops import migrations_v3 as _m_migrations_v3
 from app.db_ops import migrations_v4a as _m_migrations_v4a
 from app.db_ops import migrations_v4b as _m_migrations_v4b
+from app.db_ops import migrations_v5 as _m_migrations_v5
+from app.db_ops import migrations_v6 as _m_migrations_v6
 
 from app.db_ops.helpers import (
     utc_now,
@@ -100,6 +102,12 @@ from app.db_ops.migrations_v4b import (
     _migration_v4_recovery_executor,
     _migration_v4_drop_asset_ai_label,
 )
+from app.db_ops.migrations_v5 import (
+    _migration_v5_xhs_capability,
+)
+from app.db_ops.migrations_v6 import (
+    _migration_v6_access_audit_client_host,
+)
 
 _PATCH_TARGETS: dict[str, tuple[types.ModuleType, ...]] = {
     "Any": (_m_helpers, _m_maintenance, _m_migrations),
@@ -111,7 +119,7 @@ _PATCH_TARGETS: dict[str, tuple[types.ModuleType, ...]] = {
     "_INIT_LOCK": (_m_schema,),
     "_MIGRATION_HANDLERS": (_m_migrations,),
     "_TRANSIENT_DB_ERRORS": (_m_schema,),
-    "_add_column": (_m_helpers, _m_migrations_stage2, _m_migrations_v2, _m_migrations_v3, _m_migrations_v4a, _m_migrations_v4b),
+    "_add_column": (_m_helpers, _m_migrations_stage2, _m_migrations_v2, _m_migrations_v3, _m_migrations_v4a, _m_migrations_v4b, _m_migrations_v5, _m_migrations_v6),
     "_applied_versions": (_m_migrations,),
     "_apply_migrations": (_m_schema, _m_migrations),
     "_ensure_migrations_table": (_m_migrations,),
@@ -145,6 +153,8 @@ _PATCH_TARGETS: dict[str, tuple[types.ModuleType, ...]] = {
     "_migration_v4_owner_accounts_tasks": (_m_migrations, _m_migrations_v4b),
     "_migration_v4_phase4_m1": (_m_migrations, _m_migrations_v4a),
     "_migration_v4_recovery_executor": (_m_migrations, _m_migrations_v4b),
+    "_migration_v5_xhs_capability": (_m_migrations, _m_migrations_v5),
+    "_migration_v6_access_audit_client_host": (_m_migrations, _m_migrations_v6),
     "_table_columns": (_m_helpers, _m_migrations_stage1, _m_migrations_stage2, _m_migrations_v4b),
     "connect": (_m_core, _m_maintenance, _m_schema, _m_migrations),
     "contextmanager": (_m_core,),
@@ -159,7 +169,7 @@ _PATCH_TARGETS: dict[str, tuple[types.ModuleType, ...]] = {
     "schema_version": (_m_maintenance, _m_migrations),
     "settings": (_m_core, _m_maintenance, _m_schema, _m_migrations, _m_migrations_v4b),
     "shutil": (_m_maintenance,),
-    "sqlite3": (_m_helpers, _m_core, _m_schema, _m_migrations, _m_migrations_stage1, _m_migrations_stage2, _m_migrations_v2, _m_migrations_v3, _m_migrations_v4a, _m_migrations_v4b),
+    "sqlite3": (_m_helpers, _m_core, _m_schema, _m_migrations, _m_migrations_stage1, _m_migrations_stage2, _m_migrations_v2, _m_migrations_v3, _m_migrations_v4a, _m_migrations_v4b, _m_migrations_v5, _m_migrations_v6),
     "threading": (_m_schema,),
     "time": (_m_schema,),
     "timezone": (_m_helpers, _m_maintenance),

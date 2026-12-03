@@ -100,13 +100,15 @@ COPY_LEVEL_LABELS = {
 # 正文中解析 #话题# 的标签；XHS 常见 "#话题[话题]#" 形态，遇到 [ 即截断。
 _HASHTAG_PATTERN = re.compile(r"#([^#\s\[\]]{1,24})")
 
-# 允许发布的会话状态；防止同一内容并发发布
+# 允许发布的会话状态；防止同一内容并发发布。
+# waiting_login：登录浏览器还开着，会话仍占用账号，不能当成已结束。
 ACTIVE_SESSION_STATUSES = (
     "starting",
     "opening_creator",
     "filling",
     "ready_for_confirmation",
     "publishing",
+    "waiting_login",
 )
 
 # 需要人工接管的暂停状态：动作已停止，但账号或页面需要人处理

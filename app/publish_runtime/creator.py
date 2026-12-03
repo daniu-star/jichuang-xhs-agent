@@ -9,6 +9,12 @@ from typing import Any
 
 from .common import LOGGER, _log_suppressed_error, _pause, now, page_text
 from .dom import wait_visible
+from app.services.xhs_capability.contracts import (
+    RESULT_CONFIRMED,
+    RESULT_FAILED,
+    RESULT_UNKNOWN,
+    ResultTruth,
+)
 
 CREATOR_PUBLISH_URL = "https://creator.xiaohongshu.com/publish/publish?source=official"
 
@@ -254,34 +260,123 @@ def creator_click_publish(page) -> bool:
         _log_suppressed_error('creator_publish_click', exc)
 
 
-def _watch_publish_api(page) -> dict[str, Any]:
-    """监听真正的发布请求/响应；只记录路径、状态和脱敏后的响应正文。"""
-    monitor: dict[str, Any] = {"requests": [], "responses": []}
+_PUBLISH_API_HINTS = ("/web_api/sns/v2/note", "/web_api/sns/", "/api/sns/web/")
 
-    def is_note_api(url: str, method: str = "") -> bool:
-        return "/web_api/sns/v2/note" in url and (not method or method.upper() == "POST")
+
+def _is_publish_api(url: str, method: str = "") -> bool:
+    """发布接口匹配：POST 到 note 类接口（版本/灰度路径可能不同）。
+
+    旧实现只认 ``/web_api/sns/v2/note``；线上实测发布请求可能带版本或参数
+    落在同族路径上，导致响应被漏记、只能退回 25 秒页面兜底。这里按家族
+    匹配，仍要求 POST，避免把笔记列表等只读响应误当发布结果。
+    """
+    lowered = str(url or "").lower()
+    if method and method.upper() != "POST":
+        return False
+    if "/web_api/sns/v2/note" in lowered:
+        return True
+    return ("/web_api/sns/" in lowered or "/api/sns/web/" in lowered) and (
+        "note" in lowered or "publish" in lowered
+    )
+
+
+_PUBLISH_CAPTURE_KEY = "__xhsPublishCapture"
+
+# 同步 Playwright 在 response 事件回调里读 body 会阻塞事件派发（Windows + Chromium
+# 实测：document 响应可读，fetch 响应会挂起），所以发布响应正文改由页面内的 fetch
+# 包装器捕获。它只做观测：请求/响应原样透传，不读 Cookie、不改请求内容。
+_PUBLISH_CAPTURE_JS = """
+() => {
+  if (window.__xhsPublishCaptureInstalled) { return true; }
+  window.__xhsPublishCaptureInstalled = true;
+  window.__xhsPublishCapture = [];
+  const originalFetch = window.fetch.bind(window);
+  window.fetch = async function (...args) {
+    const response = await originalFetch(...args);
+    try {
+      const url = String(
+        (args[0] && args[0].url) || args[0] || (response && response.url) || ""
+      );
+      const lowered = url.toLowerCase();
+      const looksPublish =
+        lowered.indexOf("/web_api/sns/v2/note") >= 0 ||
+        ((lowered.indexOf("/web_api/sns/") >= 0 ||
+          lowered.indexOf("/api/sns/web/") >= 0) &&
+          (lowered.indexOf("note") >= 0 || lowered.indexOf("publish") >= 0));
+      if (looksPublish) {
+        const clone = response.clone();
+        const body = await clone.text();
+        window.__xhsPublishCapture.push({
+          url: response.url || url,
+          status: response.status,
+          body: String(body || "").slice(0, 4000),
+          at: Date.now(),
+        });
+      }
+    } catch (error) {
+      window.__xhsPublishCapture.push({
+        url: "",
+        status: 0,
+        body: "",
+        error: String(error),
+        at: Date.now(),
+      });
+    }
+    return response;
+  };
+  return true;
+}
+"""
+
+
+def install_publish_capture(page) -> bool:
+    """安装页面内发布响应捕获器；失败不影响发布流程。"""
+    try:
+        page.evaluate(_PUBLISH_CAPTURE_JS)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 观测失败不能阻断发布
+        _log_suppressed_error("install_publish_capture", exc, stage="publish_confirm")
+        return False
+
+
+def publish_capture_entries(page) -> list[dict[str, Any]]:
+    """读取页面内捕获的发布响应（正文已截断）；页面关闭时返回空列表。"""
+    try:
+        entries = page.evaluate(f"() => window.{_PUBLISH_CAPTURE_KEY} || []")
+    except Exception:
+        return []
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def _watch_publish_api(page) -> dict[str, Any]:
+    """监听真正的发布请求/响应；响应正文由页面内捕获器提供。
+
+    回调里只记录元数据，不读 body（同步 Playwright 读 fetch 响应体会阻塞）。
+    """
+    monitor: dict[str, Any] = {"requests": [], "responses": []}
 
     def on_request(request) -> None:
         try:
-            if is_note_api(request.url, request.method):
+            if _is_publish_api(request.url, request.method):
                 monitor["requests"].append({"url": request.url, "at": time.time()})
         except Exception as exc:  # noqa: BLE001 - 监听回调不能影响发布
             _log_suppressed_error("watch_publish_request", exc, stage="publish_confirm")
 
     def on_response(response) -> None:
         try:
-            if not is_note_api(response.url):
+            if not _is_publish_api(
+                response.url, getattr(getattr(response, "request", None), "method", "")
+            ):
                 return
-            body = ""
-            try:
-                body = response.text()[:4000]
-            except Exception as exc:  # noqa: BLE001 - 响应体读不到仍记录状态码
-                _log_suppressed_error("watch_publish_response_body", exc, stage="publish_confirm")
+            # 不在这里读 body：同步 Playwright 的事件回调里读响应体会阻塞派发，
+            # 导致「请求已发出但永远收不到响应」。正文由页面内捕获器提供。
             monitor["responses"].append(
                 {
                     "url": response.url,
                     "status": response.status,
-                    "body": body,
+                    "body": "",
                     "at": time.time(),
                 }
             )
@@ -290,17 +385,22 @@ def _watch_publish_api(page) -> dict[str, Any]:
 
     page.on("request", on_request)
     page.on("response", on_response)
+    install_publish_capture(page)
     return monitor
 
 
-def _parse_publish_response(body: str) -> tuple[bool, str, str]:
-    """解析小红书发布接口响应；返回 (是否成功, note_id, 平台消息)。"""
+def _response_outcome(body: str) -> tuple[str, str, str]:
+    """把发布接口响应映射成结果四态：(state, note_id, 平台消息)。
+
+    关键约束：平台返回成功但没有 note_id 时不能算 confirmed——2019 年后的
+    发布接口在风控/降级时可能只回 success，不能凭一个布尔值写「已发布」。
+    """
     try:
         payload = json.loads(body)
     except (TypeError, ValueError):
-        return False, "", ""
+        return RESULT_FAILED, "", ""
     if not isinstance(payload, dict):
-        return False, "", ""
+        return RESULT_FAILED, "", ""
     code = payload.get("code")
     message = str(payload.get("msg") or payload.get("message") or payload.get("error") or "")
     success = payload.get("success") is True or str(code) == "0"
@@ -312,37 +412,64 @@ def _parse_publish_response(body: str) -> tuple[bool, str, str]:
             if value:
                 note_id = str(value)
                 break
+    if not note_id and isinstance(data, dict):
+        nested = data.get("note")
+        if isinstance(nested, dict):
+            for key in ("note_id", "noteId", "id"):
+                value = nested.get(key)
+                if value:
+                    note_id = str(value)
+                    break
     if not note_id:
         for key in ("note_id", "noteId"):
             if payload.get(key):
                 note_id = str(payload[key])
                 break
     if success and note_id:
-        return True, note_id, message
-    return success, note_id, message
+        return RESULT_CONFIRMED, note_id, message
+    if success:
+        return RESULT_UNKNOWN, "", message
+    return RESULT_FAILED, note_id, message
 
 
-def creator_result(page, original_url: str) -> tuple[bool, str]:
-    """无发布接口响应时的兜底校验：URL 离开发布页或出现明确成功文案。"""
+def _parse_publish_response(body: str) -> tuple[bool, str, str]:
+    """兼容旧调用：返回 (是否确认成功, note_id, 平台消息)。"""
+    state, note_id, message = _response_outcome(body)
+    return state == RESULT_CONFIRMED, note_id, message
+
+
+def creator_result(page, original_url: str) -> ResultTruth:
+    """无发布接口响应时的兜底校验：只认 note_id 或明确成功文案。
+
+    旧实现把「离开 /publish/publish 且仍在 creator 域」判为成功，登录页、
+    风控页、网络断开都会命中；这里删除该启发式，无法确认时如实报 unknown。
+    """
     deadline = time.time() + 25
     while time.time() < deadline:
         try:
             url = page.url or ""
             text = page_text(page)
-            note_id = ""
             match = re.search(r"(?:noteId=|/explore/)([0-9a-f]{24})", url)
             if match:
                 note_id = match.group(1)
-            if note_id:
-                return True, f"https://www.xiaohongshu.com/explore/{note_id}"
+                return ResultTruth(
+                    RESULT_CONFIRMED,
+                    note_id=note_id,
+                    platform_url=f"https://www.xiaohongshu.com/explore/{note_id}",
+                    source="note_id_url",
+                )
             if "发布成功" in text or "发布完成" in text:
-                return True, url
-            if "/publish/publish" not in url and "creator.xiaohongshu.com" in url:
-                return True, url
+                # 只有成功文案、没有 note_id：可能是风控降级/页面缓存，不能算
+                # confirmed（下游会拿 platform_url 当笔记地址），如实报 unknown。
+                return ResultTruth(
+                    RESULT_UNKNOWN,
+                    platform_url=url,
+                    source="success_text",
+                )
         except Exception as exc:  # noqa: BLE001 - 结果轮询失败按未确认继续等
             _log_suppressed_error("creator_result_poll", exc, stage="result_check")
         time.sleep(0.5)
-    return False, original_url
+    return ResultTruth(RESULT_UNKNOWN, platform_url=original_url, source="no_confirmation")
 
 
 def _creator_preview(page, session_dir: Path, filename: str = "creator-preview.png") -> str:

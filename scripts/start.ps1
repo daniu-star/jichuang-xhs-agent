@@ -5,8 +5,9 @@ Set-Location $projectRoot
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $env:PYTHONIOENCODING = "utf-8"
-$env:ENABLE_XHS_PUBLISH = "true"
-$env:XHS_GRAY_MODE = "publish"
+# 默认安全：与 .env.example 一致（不自动发布、灰度只读）。需要发布时显式改这里或 .env。
+$env:ENABLE_XHS_PUBLISH = "false"
+$env:XHS_GRAY_MODE = "readonly"
 
 function Get-PortOwnerPids {
     param([int]$Port)

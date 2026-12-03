@@ -17,6 +17,7 @@ from typing import Any
 from app import proc
 from app.config import settings
 from app.services.behavior import BehaviorProfile, redact
+from app.services.xhs_capability import contracts as capability_contracts
 
 LOGGER = logging.getLogger("app.publish_worker")
 
@@ -53,6 +54,17 @@ def _write_status_payload(session_dir: Path, payload: dict[str, Any]) -> None:
     target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
+def _derive_result_state(status: str) -> str:
+    """按 worker 终态补结果四态；非终态返回空串（不猜）。"""
+    if status == "published":
+        return capability_contracts.RESULT_CONFIRMED
+    if status == "result_unknown":
+        return capability_contracts.RESULT_UNKNOWN
+    if status in {"failed", "cancelled"}:
+        return capability_contracts.RESULT_FAILED
+    return ""
+
+
 def write_status(
     session_dir: Path,
     status: str,
@@ -62,6 +74,8 @@ def write_status(
     *,
     screenshot_path: str = "",
     failure_code: str = "",
+    result_state: str = "",
+    resolution_source: str = "",
     extra: dict[str, Any] | None = None,
 ) -> None:
     payload = {
@@ -76,6 +90,16 @@ def write_status(
         payload["screenshot_path"] = screenshot_path
     if failure_code:
         payload["failure_code"] = failure_code
+    # 结果四态兜底：旧调用点只传 status 时，这里按终态补齐，避免新行永远空串
+    # 被监控归到 unrecorded（任务书 T1.4：发布结果必须可对账）。
+    if not result_state:
+        result_state = _derive_result_state(status)
+    if not resolution_source and result_state:
+        resolution_source = f"status:{status}"
+    if result_state:
+        payload["result_state"] = result_state
+    if resolution_source:
+        payload["resolution_source"] = resolution_source
     if extra:
         payload.update({key: value for key, value in extra.items() if value is not None})
     _write_status_payload(session_dir, payload)

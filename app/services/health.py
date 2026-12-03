@@ -500,6 +500,31 @@ def _credential_info() -> dict[str, Any]:
     return info
 
 
+def _capability_component() -> dict[str, Any]:
+    """反爬能力层快照：身份状态、风险账本、HTTP 观测数量（只读、不探测）。
+
+    该组件恒为 READY：能力层不可用本身不等于服务不可用，但必须让身份、
+    风控与观测在 /api/health 里可见，而不是只躺在采集失败日志里。
+    """
+    try:
+        from app.services.xhs_capability import gate as capability_gate
+
+        detail = capability_gate.snapshot()
+        identity = detail.get("identity") or {}
+        risk = detail.get("risk") or {}
+        observed = detail.get("http") or {}
+        reason = (
+            f"采集身份={identity.get('state') or 'unknown'}；"
+            f"风险={risk.get('status') or 'clear'}；"
+            f"HTTP 观测={int(observed.get('total') or 0)} 条/24h"
+        )
+        if risk.get("blocked"):
+            reason = f"{reason}；采集已阻断：{risk.get('reason') or ''}"
+        return _component(READY, reason, detail=detail, blocked=bool(risk.get("blocked")))
+    except Exception as exc:  # noqa: BLE001 - 能力层异常不能拖垮健康页
+        return _component(READY, f"能力层不可用：{type(exc).__name__}")
+
+
 def _components(
     values: dict[str, dict[str, Any]],
     errors: dict[str, str],
@@ -531,6 +556,8 @@ def _components(
         # R12：启动门禁。从上面已采集的 probe 值派生，不新增探测（detail 见
         # app/services/startup_gate.py 的 from_health）。
         "preflight": _preflight_component(values),
+        # 反爬能力层：identity / risk / observation / publish truth 的只读汇总。
+        "xhs_capability": _capability_component(),
     }
 
 
@@ -683,6 +710,8 @@ def health_snapshot(request_scope: dict[str, Any] | None = None) -> dict[str, An
         },
         "mode": readiness["mode"],
         "components": components,
+        # 顶层便捷字段：能力层快照（等同 components["xhs_capability"]["detail"]）。
+        "xhs_capability": components["xhs_capability"].get("detail") or {},
         # R3：本机安全防护的实际生效策略（是否强制、允许的 host、是否要求客户端头）。
         # 正式状态见 components["local_guard"]（degraded 会进 blocking_reasons）；
         # 这里保留顶层字段给既有前端/运维脚本按老路径读取。

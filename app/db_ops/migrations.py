@@ -14,8 +14,10 @@ from app.db_ops.migrations_v2 import _migration_v2_access_audit, _migration_v2_a
 from app.db_ops.migrations_v3 import _migration_v3_publish_automation, _migration_v3_publish_workbench, _migration_v3_signal_collection_records, _migration_v3_signal_visual_summary
 from app.db_ops.migrations_v4a import _migration_v4_asset_sets, _migration_v4_image_quality, _migration_v4_phase4_m1
 from app.db_ops.migrations_v4b import _migration_v4_drop_asset_ai_label, _migration_v4_owner_accounts_tasks, _migration_v4_recovery_executor
+from app.db_ops.migrations_v5 import _migration_v5_xhs_capability
+from app.db_ops.migrations_v6 import _migration_v6_access_audit_client_host
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 31
 
 # 迁移必须幂等，且只能新增结构或补齐缺失列；不得删除历史数据。
 # 例外：功能被整体移除后，允许删除其残留列（见 v29：content_assets.has_ai_label，
@@ -50,6 +52,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (27, "v4_phase4_m1"),
     (28, "v4_recovery_executor"),
     (29, "v4_drop_asset_ai_label"),
+    (30, "v5_xhs_capability_ledger"),
+    (31, "v6_access_audit_client_host"),
 )
 
 def _ensure_migrations_table(conn: sqlite3.Connection) -> None:
@@ -98,6 +102,8 @@ _MIGRATION_HANDLERS = {
     27: _migration_v4_phase4_m1,
     28: _migration_v4_recovery_executor,
     29: _migration_v4_drop_asset_ai_label,
+    30: _migration_v5_xhs_capability,
+    31: _migration_v6_access_audit_client_host,
 }
 
 def _apply_migrations(conn: sqlite3.Connection) -> None:

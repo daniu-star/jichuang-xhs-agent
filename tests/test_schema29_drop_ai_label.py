@@ -73,7 +73,7 @@ def _downgrade_to_v28(conn: sqlite3.Connection) -> int:
 
 def test_fresh_database_is_v29_without_ai_label(isolated_db) -> None:
     version = db.schema_version()
-    assert version["current"] == db.SCHEMA_VERSION == 29
+    assert version["current"] == db.SCHEMA_VERSION
     assert (29, "v4_drop_asset_ai_label") in db.MIGRATIONS
     assert db._MIGRATION_HANDLERS[29] is db._migration_v4_drop_asset_ai_label
     with connect() as conn:
@@ -100,8 +100,9 @@ def test_migration_before_has_column_and_after_does_not(isolated_db) -> None:
             "SELECT filename, position, role, model FROM content_assets WHERE id = ?",
             (asset_id,),
         ).fetchone()[:] == ("legacy.png", 0, "cover", "m")
-    assert db.schema_version()["current"] == 29
-    assert db.schema_version()["applied"][-1]["name"] == "v4_drop_asset_ai_label"
+    applied = [item["version"] for item in db.schema_version()["applied"]]
+    assert db.schema_version()["current"] == db.SCHEMA_VERSION
+    assert 29 in applied
 
 
 def test_migration_is_idempotent(isolated_db) -> None:
@@ -126,11 +127,11 @@ def test_migration_on_absent_table_is_safe(isolated_db) -> None:
 
 
 def test_init_db_after_migration_still_stable(isolated_db) -> None:
-    """迁移完成后再跑一次 init_db：结构不变、版本仍为 29。"""
+    """迁移完成后再跑一次 init_db：结构不变、版本仍为最新。"""
     db.init_db()
     first = db.schema_version()
     db.init_db()
     assert db.schema_version() == first
-    assert first["current"] == 29
+    assert first["current"] == db.SCHEMA_VERSION
     with connect() as conn:
         assert "has_ai_label" not in _columns(conn)

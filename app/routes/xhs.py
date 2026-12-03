@@ -3,8 +3,23 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.routes.common import *  # noqa: F401,F403
+from app.services.xhs_capability import gate as capability_gate
 
 router = APIRouter()
+
+
+def _collection_gate(task_type: str = "collect"):
+    decision = capability_gate.check_collection_gate(task_type=task_type)
+    if decision.blocked:
+        raise api_error(409, RuntimeError(decision.reason))
+    return decision
+
+
+def _login_gate():
+    decision = capability_gate.check_login_gate()
+    if decision.blocked:
+        raise api_error(409, RuntimeError(decision.reason))
+    return decision
 
 
 @router.get("/api/xhs/status")
@@ -27,6 +42,7 @@ def xhs_cookie_put(payload: XhsCookieInput):
 
 @router.post("/api/xhs/cookie/login")
 def xhs_cookie_login():
+    _login_gate()
     try:
         return start_login_browser()
     except RuntimeError as exc:
@@ -61,6 +77,7 @@ def login_accounts_set_publish(payload: LoginAccountInput):
 
 @router.post("/api/login-accounts/collection/login")
 def login_accounts_start_login(payload: LoginAccountCreateInput):
+    _login_gate()
     try:
         return start_login_browser(payload.label)
     except RuntimeError as exc:
@@ -70,6 +87,16 @@ def login_accounts_start_login(payload: LoginAccountCreateInput):
 @router.get("/api/login-accounts/collection/login/status")
 def login_accounts_login_status():
     try:
+        return login_accounts.collection_login_status()
+    except ValueError as exc:
+        raise api_error(400, exc) from exc
+
+
+@router.post("/api/login-accounts/collection/login/confirm")
+def login_accounts_confirm_login():
+    """登录完成后显式确认：保存 Cookie 快照并切换采集账号（写操作只走 POST）。"""
+    _login_gate()
+    try:
         return login_accounts.finalize_collection_login()
     except ValueError as exc:
         raise api_error(400, exc) from exc
@@ -77,6 +104,8 @@ def login_accounts_login_status():
 
 @router.post("/api/xhs/search")
 def xhs_search(payload: XhsSearchInput):
+    # 闸门必须在 try 之外：它抛的是 HTTPException(409)，不能被下面的 502 兜底吞掉。
+    _collection_gate("search")
     try:
         return collect_signals(
             {
@@ -95,6 +124,7 @@ def xhs_search(payload: XhsSearchInput):
 
 @router.post("/api/xhs/collect")
 def xhs_collect(payload: XhsCollectInput):
+    _collection_gate("collect")
     try:
         result = collect_signals(payload.model_dump())
         run_id = str((result.get("run") or {}).get("id") or "")
@@ -113,6 +143,7 @@ def xhs_collect(payload: XhsCollectInput):
 @router.post("/api/xhs/users/search")
 def xhs_users_search(payload: XhsUserSearchInput):
     """按用户搜索；精准模式只把昵称/小红书号完全命中的结果排到前面。"""
+    _collection_gate("search")
     try:
         items = spider_xhs.search_users(payload.query, payload.limit)
         query = payload.query.strip().lower()

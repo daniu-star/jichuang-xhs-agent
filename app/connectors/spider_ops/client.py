@@ -107,15 +107,66 @@ class ClientMixin:
                 stopped_reason="上游依赖缺失，未发起请求",
             )
         if self._client is None:
+            # T2.4/C2：真实请求前统一过能力闸门。自动采集（调度/账号/趋势）也走
+            # 这里，避免「手动接口被拦、后台照发」。
+            from app.services.xhs_capability import gate as capability_gate
+
+            decision = capability_gate.check_collection_gate(task_type="collect")
+            if decision.blocked:
+                risk = (decision.details or {}).get("risk") or {}
+                risk_status = str(risk.get("status") or "")
+                if risk_status == "login_required" or "身份未就绪" in decision.reason:
+                    category = "login_required"
+                elif risk_status in {"capture_required", "cooldown"}:
+                    category = "captcha"
+                else:
+                    category = "unknown"
+                raise ConnectorError(
+                    decision.reason,
+                    category=category,
+                    stage="capability_gate",
+                    stopped_reason=decision.reason,
+                )
             spider_path = str(settings.spider_dir)
             if spider_path not in sys.path:
                 sys.path.insert(0, spider_path)
             from apis.xhs_pc_apis import XHS_Apis
             from xhs_utils.xhs_pc import XHSPcAuth
+            from xhs_utils.xhs_pc.http import PcHttpClient
+
+            from app.services.xhs_capability import gate as capability_gate
+            from app.services.xhs_capability import identity as capability_identity
+            from app.services.xhs_capability.observer import ObservedHttpClient
 
             proxies = self._proxies()
-            auth = XHSPcAuth.from_cookie(settings.xhs_cookies, proxies=proxies)
+            account_id = capability_gate.active_collection_account()
+            # T3.1：把上次的设备态原样带回，避免每次重建 client 都 uuid4 新设备。
+            try:
+                storage = capability_identity.auth_storage(account_id)
+            except Exception as exc:  # noqa: BLE001 - 设备态不可用不应阻断采集
+                LOGGER.warning("读取采集设备态失败：%s", type(exc).__name__)
+                storage = {}
+            # T2.1：所有采集 HTTP 请求都经过观测包装，账本只记摘要（不含 Cookie/签名）。
+            observed = ObservedHttpClient(
+                PcHttpClient(proxies=proxies),
+                account_id=account_id,
+            )
+            auth = XHSPcAuth.from_cookie(
+                settings.xhs_cookies,
+                proxies=proxies,
+                http_client=observed,
+                **storage,
+            )
             self._client = XHS_Apis(auth).bootstrap(proxies=proxies)
+            try:
+                # vendor 的设备态挂在 auth.profile（PcDeviceProfile）上，
+                # 其 .session 才是 PcSessionState；auth 本身没有 session 属性。
+                profile = getattr(auth, "profile", None)
+                capability_identity.save_device_state(
+                    account_id, getattr(profile, "session", None)
+                )
+            except Exception as exc:  # noqa: BLE001 - 写回失败不影响本次请求
+                LOGGER.warning("写回采集设备态失败：%s", type(exc).__name__)
         return self._client
 
     # --- 只读操作：搜索 ---------------------------------------------------

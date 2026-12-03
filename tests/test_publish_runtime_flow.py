@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.publish_runtime import flow as flow_mod
+from app.services.xhs_capability.contracts import RESULT_UNKNOWN, ResultTruth
 
 CREATOR_URL = "https://creator.xiaohongshu.com/publish/publish?source=official"
 
@@ -221,13 +222,20 @@ def test_flow_stops_when_fill_title_fails(monkeypatch, tmp_path) -> None:
 # --------------------------------------------------------------------------- #
 # 7/8/9/10. live 模式发布分支：成功 / 平台拒绝 / 无请求 / 无响应
 # --------------------------------------------------------------------------- #
-def _patch_publish(monkeypatch, *, state=None, click=True, monitor=None, result=(False, "")):
+def _patch_publish(
+    monkeypatch, *, state=None, click=True, monitor=None, result=None
+):
+    truth = (
+        result
+        if isinstance(result, ResultTruth)
+        else ResultTruth(RESULT_UNKNOWN, source="no_confirmation")
+    )
     monkeypatch.setattr(
         flow_mod, "creator_publish_state", lambda page: state or {"found": True, "disabled": False, "loading": False, "x": 1.0, "y": 2.0}
     )
     monkeypatch.setattr(flow_mod, "creator_click_publish", lambda page: click)
     monkeypatch.setattr(flow_mod, "_watch_publish_api", lambda page: monitor or {"requests": [], "responses": []})
-    monkeypatch.setattr(flow_mod, "creator_result", lambda page, original_url: result)
+    monkeypatch.setattr(flow_mod, "creator_result", lambda page, original_url: truth)
 
 
 def _live_page(session_dir: Path, command="publish") -> _Page:
@@ -284,7 +292,6 @@ def test_flow_marks_result_unknown_without_response(monkeypatch, tmp_path) -> No
     _patch_publish(
         monkeypatch,
         monitor={"requests": [{"url": "note", "at": 1.0}], "responses": []},
-        result=(False, ""),
     )
     monkeypatch.setattr(flow_mod, "time", _Clock(step=10.0))
     _run(monkeypatch, session_dir, _live_page(session_dir), mode="live")
@@ -292,6 +299,48 @@ def test_flow_marks_result_unknown_without_response(monkeypatch, tmp_path) -> No
     assert status["status"] == "result_unknown"
     assert status["failure_code"] == "publish_result_unknown"
     assert "不会自动重试" in status["message"]
+
+
+def test_flow_uses_page_capture_body_when_monitor_has_no_response(monkeypatch, tmp_path) -> None:
+    """同步 Playwright 的 response 事件不保证带正文；页面内捕获器优先。"""
+    _patch_ok(monkeypatch)
+    session_dir = _session(tmp_path)
+    note_id = "0123456789abcdef01234567"
+    _patch_publish(
+        monkeypatch,
+        monitor={"requests": [{"url": "note", "at": 1.0}], "responses": []},
+    )
+    monkeypatch.setattr(
+        flow_mod,
+        "publish_capture_entries",
+        lambda page: [
+            {
+                "url": "https://edith.xiaohongshu.com/web_api/sns/v2/note",
+                "status": 200,
+                "body": json.dumps({"code": 0, "data": {"note_id": note_id}}),
+            }
+        ],
+    )
+    monkeypatch.setattr(flow_mod, "time", _Clock(step=0.5))
+    _run(monkeypatch, session_dir, _live_page(session_dir), mode="live")
+    status = _status(session_dir)
+    assert status["status"] == "published"
+    assert status["platform_url"].endswith(note_id)
+
+
+def test_flow_marks_unknown_when_response_body_unreadable(monkeypatch, tmp_path) -> None:
+    _patch_ok(monkeypatch)
+    session_dir = _session(tmp_path)
+    _patch_publish(
+        monkeypatch,
+        monitor={"requests": [{"url": "note", "at": 1.0}], "responses": [{"status": 200, "body": ""}]},
+    )
+    monkeypatch.setattr(flow_mod, "publish_capture_entries", lambda page: [])
+    monkeypatch.setattr(flow_mod, "time", _Clock(step=0.5))
+    _run(monkeypatch, session_dir, _live_page(session_dir), mode="live")
+    status = _status(session_dir)
+    assert status["status"] == "result_unknown"
+    assert status["failure_code"] == "publish_response_unreadable"
 
 
 # --------------------------------------------------------------------------- #

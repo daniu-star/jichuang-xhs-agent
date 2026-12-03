@@ -40,6 +40,8 @@ def experiment_report(days: int = 7) -> dict[str, Any]:
                 "SELECT * FROM publish_outcomes WHERE collected_at >= ?", (cutoff,)
             ).fetchall()
         ]
+    # 演练预览（dry_run）不提交发布：不计入发布实验口径，否则会稀释成功率并误报重复。
+    sessions = [item for item in sessions if (item.get("mode") or "") != "dry_run"]
     total = len(sessions)
     published = [item for item in sessions if item["status"] == "published"]
     unknown = [item for item in sessions if item["status"] == "result_unknown"]

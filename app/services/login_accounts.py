@@ -109,6 +109,11 @@ def import_cookie_snapshot(
     return metadata
 
 
+def collection_login_status() -> dict[str, Any]:
+    """只读轮询登录浏览器状态：不写快照、不改激活账号（副作用拆到 confirm）。"""
+    return xhs_cookie.get_login_status()
+
+
 def finalize_collection_login() -> dict[str, Any]:
     """登录浏览器完成后，把全局 Cookie 保存为采集快照并立即启用。"""
     status = xhs_cookie.get_login_status()

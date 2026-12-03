@@ -106,6 +106,7 @@ def prepare_publish(
         experiment_id=experiment.get("id"),
         asset_manifest_json=json_dump(gate["assets"]["manifest"]),
         publish_form=publish_form,
+        is_sandbox=bool(health["sandbox"]),
     )
     if not inserted:
         # 并发下另一个 prepare 抢先拿到闸门：清掉本次会话目录，避免遗留空目录。

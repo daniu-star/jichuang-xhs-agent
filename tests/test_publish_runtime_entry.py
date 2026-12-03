@@ -534,7 +534,14 @@ def test_saved_account_without_cookies_fails_fast(monkeypatch, tmp_path: Path) -
 
 
 def test_non_sandbox_delegates_to_creator_flow(monkeypatch, tmp_path: Path) -> None:
-    session_dir, _context, rec = _install(monkeypatch, tmp_path, sandbox=False)
+    session_dir, _context, rec = _install(
+        monkeypatch,
+        tmp_path,
+        sandbox=False,
+        publish_account_cookies=[
+            {"name": "web_session", "value": "x", "domain": ".xiaohongshu.com"}
+        ],
+    )
 
     entry.main(SESSION_ID)
 
@@ -548,18 +555,68 @@ def test_non_sandbox_delegates_to_creator_flow(monkeypatch, tmp_path: Path) -> N
     assert "type_text_content" not in names
 
 
-def test_global_cookie_injection_when_no_account_key(monkeypatch, tmp_path: Path) -> None:
+def test_no_account_binding_fails_fast_instead_of_global_cookie(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """没有账号绑定时不再回退全局 Cookie（否则会把 A 的内容发到 B 账号）。"""
     cookies = [{"name": "web_session", "value": "x", "domain": ".xiaohongshu.com"}]
     session_dir, context, _rec = _install(
         monkeypatch,
         tmp_path,
         sandbox=False,
         global_cookies=cookies,
+        publish_account_cookies=[],
     )
+    payload_path = session_dir / "payload.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["account_id"] = ""
+    payload["account_key"] = ""
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     _write_command(session_dir, "cancel")
 
     entry.main(SESSION_ID)
 
+    status = _read_status(session_dir)
+    assert status["status"] == "failed"
+    assert "未找到与本次发布绑定的账号登录态" in status["message"]
     assert context.cleared == 0
-    assert context.cookies == cookies
-    assert "inject_cookies" in _action_names(session_dir)
+    assert context.cookies == []
+    assert "inject_cookies" not in _action_names(session_dir)
+    assert context.closed == 1
+
+
+def test_unbound_without_snapshot_continues_with_profile(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """首次发布（unbound）没有已保存快照时必须继续，而不是 fail-closed 死锁。
+
+    快照只在发布成功读取身份后才写入；若此处仍然 fail-closed，首次真站发布
+    会在启动浏览器之前失败并永远拿不到快照。allow_unbound 下应沿用已登录的
+    Profile 继续，且不注入任何 Cookie。
+    """
+    session_dir, context, rec = _install(
+        monkeypatch,
+        tmp_path,
+        sandbox=False,
+        publish_account_cookies=[],
+    )
+    payload_path = session_dir / "payload.json"
+    payload = json.loads(payload_path.read_text(encoding="utf-8"))
+    payload["account_id"] = ""
+    payload["account_key"] = ""
+    payload["allow_unbound"] = True
+    payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    entry.main(SESSION_ID)
+
+    # 不写 failed：继续交给真实创作者流程
+    assert _read_status(session_dir)["status"] != "failed"
+    names = _action_names(session_dir)
+    assert "inject_account_cookies_skipped_unbound" in names
+    assert "inject_account_cookies_missing" not in names
+    # 无快照不得注入账号级或全局 Cookie
+    assert "inject_cookies" not in names
+    assert context.cookies == []
+    assert context.cleared == 0
+    assert len(rec["run_creator_flow"].calls) == 1
+    assert rec["run_creator_flow"].calls[0][1]["allow_unbound"] is True

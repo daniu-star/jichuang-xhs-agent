@@ -78,12 +78,15 @@ def stability_report(
     moment = now or datetime.now(timezone.utc)
     start = (moment - timedelta(days=max(1, days))).isoformat()
     with connect() as conn:
-        sessions = [
+        raw_sessions = [
             row_dict(row)
             for row in conn.execute(
                 "SELECT * FROM publish_sessions WHERE created_at >= ?", (start,)
             ).fetchall()
         ]
+        # 沙盒发布会话不构成平台风险证据，必须排除在稳定性结论之外（T2.4）。
+        sandbox_sessions = [item for item in raw_sessions if item.get("is_sandbox")]
+        sessions = [item for item in raw_sessions if not item.get("is_sandbox")]
         actions = [
             row_dict(row)
             for row in conn.execute(
@@ -118,18 +121,48 @@ def stability_report(
             for idx in range(1, len(times))
         )
     total_tasks = len(task_ids)
-    published = [item for item in sessions if item["status"] == "published"]
-    unknown = [item for item in sessions if item["status"] == "result_unknown"]
-    login_failed = [item for item in sessions if item["status"] == "needs_login"]
+    # 真实发布会话的终态名称是 result_unknown / paused_login / waiting_login 等，
+    # 与旧指标里的 published / needs_login 不是同一套词汇（T2.4 口径错位修复）。
+    published = [
+        item
+        for item in sessions
+        # 只有 confirmed 才算成功：历史 '' 是旧实现没记账，不能当成功（T2.4）。
+        if item["status"] == "published"
+        and str(item.get("result_state") or "") == "confirmed"
+    ]
+    unknown = [
+        item
+        for item in sessions
+        if item["status"] == "result_unknown"
+        or (
+            item["status"] == "published"
+            and str(item.get("result_state") or "") == "unknown_publish_state"
+        )
+    ]
+    login_failed = [
+        item
+        for item in sessions
+        if item["status"] in {"needs_login", "paused_login", "waiting_login"}
+    ]
     anomaly = [
         item
         for item in actions
-        if item["action"] == "circuit_breaker" and not item["ok"]
+        if item["action"] in {"circuit_breaker", "abort_on_anomaly"} and not item["ok"]
     ]
+    interrupted_statuses = {
+        "cancelled",
+        "failed",
+        "failed_retryable",
+        "failed_terminal",
+        "result_unknown",
+        "needs_login",
+        "paused_login",
+        "paused_verification",
+        "paused_structure",
+        "waiting_login",
+    }
     interrupted = [
-        item
-        for item in sessions
-        if item["status"] in {"cancelled", "failed", "result_unknown", "needs_login"}
+        item for item in sessions if item["status"] in interrupted_statuses
     ]
     hashes: dict[str, int] = {}
     for item in sessions:
@@ -155,6 +188,7 @@ def stability_report(
         ),
         "failed_action_rate": ratio(failed_actions, action_count),
         "sessions": len(sessions),
+        "sandbox_sessions": len(sandbox_sessions),
         "duplicate_publish_count": duplicates,
         "unknown_result_rate": ratio(len(unknown), len(sessions)),
         "publish_success_rate": ratio(len(published), len(sessions)),

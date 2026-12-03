@@ -39,7 +39,8 @@ class NotesMixin:
                 except Exception as exc:  # noqa: BLE001 - 统一转成带分类的连接器错误
                     error = self._as_connector_error(exc, stage="fetch_list")
                     last_error = error
-                    self._reset_client()
+                    # 不再无条件重建 client：重建会重新生成设备标识，
+                    # 让同一账号每失败一次就“换一台设备”（T3.3）。
                     if attempt == 0 and error.retryable:
                         time.sleep(0.8)
                         continue
@@ -87,7 +88,7 @@ class NotesMixin:
                 self._remember_outcome([result], operation="fetch_note_detail")
                 return result
             except Exception as exc:  # noqa: BLE001 - 统一转成带分类的连接器错误
-                self._reset_client()
+                # 同上：单篇详情失败不重建 client，保持设备态连续。
                 raise self._as_connector_error(exc, stage="fetch_detail") from exc
 
     # --- 标准化 -----------------------------------------------------------

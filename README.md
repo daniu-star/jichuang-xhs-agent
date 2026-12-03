@@ -185,6 +185,26 @@ Gemini 与 ChatGPT 使用各自独立的持久化浏览器目录。默认可从�
 - Playwright 不使用日常 Chrome 配置，而使用 `data/browser-profile` 独立目录；
 - 自动化过程中出现验证码、登录失效或页面结构变化时停止，不尝试绕过。
 
+## 反爬能力与运行边界
+
+系统把“反反爬”限定为三件事：**看得见、停得下、记得对**，不做指纹伪装、验证码绕过或平台对抗。
+
+- **看得见**：采集请求经 `ObservedHttpClient` 旁路记录状态码、分类、风险码与响应摘要（不记录 Cookie 与签名头），落 `xhs_http_events`；
+- **停得下**：采集/登录/发布前置闸门；命中 HTTP/正文 `461` / `471` / `300011` 即阻断并写 `xhs_risk_events`，需人工 `POST /api/capability/risk/ack` 确认后恢复（人工确认只关闭硬信号；验证码 30 分钟、429 15 分钟、403 30 分钟冷却到期自动恢复）；
+- **记得对**：发布会话记录四态 `result_state`（`confirmed` / `unknown_publish_state` / `unresolved` / `failed`）与 `is_sandbox`，只有拿到 `note_id` 才算 `confirmed`；「发布成功」文案只记 `unknown_publish_state`；「离开发布页」不再算成功；点击发布只点一次；
+- **安全默认**：`start.bat` / `scripts/start.ps1` 默认 `ENABLE_XHS_PUBLISH=false`、`XHS_GRAY_MODE=readonly`；发布账号无绑定会话时 fail-closed，不回退全局 Cookie；
+- **人工收口**：`GET /api/capability` 看身份/风险/观测，`POST /api/xhs/collect/{run_id}/resolve` 收口暂停的采集任务；等待登录超时的发布会话 30 分钟后自动置为失败，不再占账号；
+- **可观测性增强**：`/api/capability` 的 `transport` 字段比对 vendor 的 TLS impersonate 与 UA/UA-CH 版本声明（当前 `chrome146` vs `150` 不一致，只报告、不改 vendor）；发布接口的请求/响应也写入 `xhs_http_events`（无响应记 `no_response_within_timeout`），发布链路不再有账本盲区；
+- **发布响应可读**：同步 Playwright 在事件回调里读 fetch 响应体会阻塞派发，发布响应正文改由页面内 fetch 捕获器提供（只观测发布族接口、原样透传、正文截断 4000 字）；请求等待改用 `page.wait_for_timeout` 泵事件，响应存在但正文不可读时记 `unknown_publish_state`（`publish_response_unreadable`），不猜测成功；
+- **演练可达**：`dry_run + allow_unbound` 走「演练预览」分支，只填表截图、不提交，用于真实页面走查；`live` 仍需绑定账号快照或显式 unbound；
+- **请求节奏**：采集请求默认 250ms 最小间隔 + 0–120ms 抖动（`XHS_HTTP_MIN_INTERVAL_MS` / `XHS_HTTP_PACING_JITTER_MS` 可调，0 关闭），用于降低突发密度，不是伪装；
+- **Canary 里程碑**：第 7/14 天自动生成 `report_day7.md` / `report_day14.md`；满 14 天自动停用计划任务并写 `EXPIRED.flag`（任务与日档保留，续期需人工）；
+- **口径**：沙盒发布会话不计入真实稳定性比率；采集缺 `a1`/`web_session` 直接 409；首次采集标记 `degraded` 并写 `cold_start_observation`（仍允许只读请求，用于建立观测证据）；硬风控/身份缺失才阻断。
+
+运行细节见 [docs/反爬能力_运行手册.md](docs/反爬能力_运行手册.md)。
+
+每日只读巡检（Canary）的安装、停止/恢复（`STOP.flag` 与人工 `POST /api/capability/risk/ack`）与指标口径见 [docs/反爬能力_运行手册.md](docs/反爬能力_运行手册.md) 第 9 节。
+
 ## 发布流程
 
 1. 在“选题策划”中创建内容任务；
@@ -209,6 +229,7 @@ app/
   routers/          健康/就绪等独立路由
   routes/           按域拆分的 API 路由（10 个模块）
   services/         RAG 与运营 Agent（含 recovery_executor 等）
+  services/xhs_capability/  反爬能力层（响应分类/账本/闸门/身份持久化）
   publish_runtime/  发布运行时（浏览器启动/填表/结果解析，8 个模块）
   static/           本地工作台
 data/                运行时数据库（首次启动生成）
@@ -437,7 +458,7 @@ python scripts\migrate_cookies.py --restore-latest   # 需要回滚时执行（�
 - 产品行为：在**累计最多 15s** 的等待窗口内轮询 profile 锁释放（每 0.5s 一次），最多尝试 3 次；仍失败文案为「该账号有正在进行的发布会话占用浏览器配置，本次未发布任何内容。请等待该会话结束后重试」。（常量：`LAUNCH_PROFILE_IN_USE_ATTEMPTS=3`、`LAUNCH_PROFILE_WAIT_SECONDS=15.0`、`LAUNCH_PROFILE_WAIT_POLL_SECONDS=0.5`。）
 - 处置：等上一场发布会话结束（或稍后重试）。**不是安全软件问题，也不是环境级阻塞**；不改动、不删除 profile 目录（登录态必须保留）。
 - 背景：原「串行全量必红」的成因是发布 worker 子进程没有显式继承父进程 settings（`app/services/publisher.py` 的 `_worker_env()` 现已对齐 7 个键），该成因已修复，**不代表启动失败不会再发生**。R14 冻结（`5075cc6`）时 `pytest tests --collect-only -q` 实测 **986 例**，并行 `-n 4 --dist loadscope` 两轮 **986 passed / 0 failed**（`305.06s`，树 `13cb3c2`；`336.12s`，树 `5075cc6`）；R15 加入 `publish_accounts` health 组件后 collected=**989**（新增 3 例），该数字不回溯套用到 R14 的两次并行结果；R13 的 973 与 620.33s 为历史记录。历史记录：R13 收尾（`9cbe79b`）串行全量 973 passed / 0 failed（620.33s）、并行 `-n 4` 两段全绿（308.48s / 384.22s，证据 `/d/tmp/qa_r13_parallel2.log` + `.xml`）。Playwright 同步栈卡死仍未定因：R15 起在冷启动全量中多次复现（94% 处 `[gw1] node down: Not properly terminated`，或停在 `playwright/sync_api` → asyncio `_poll`），但**同树紧接第二轮常整轮通过**（`989 passed in 275.59s`）。两种现象共存，证据见 `loop/rounds/R15/qa.md`；本文件**不写“已修复”**。R17 冻结树（tag `r17-baseline` = `469da76`，`git status` 空）上三次运行都有**原始日志**（`loop/rounds/R17/`）：全量①`989 passed in 596.48s`、反序串行（87 个 `tests/test_*.py` 逆序）`977 passed in 519.12s`、全量②`989 passed in 706.23s`，均 `EXIT=0`、均跑到 `[100%]`。R16 期间记录的 `977/536.16s` 与 `989/836.39s` **未留归档日志**，只作过程参考。仍未消除的是**并行/冷启动**下的 `[gw1] node down`（未定因），并行基线以 `-n 4 --dist loadscope` 为准。R18 收尾（多供应商模型配置）后 `pytest tests --collect-only -q` 实测 collected=**1088**；R18 的单进程全量证据与已知挂死现象见 `loop/rounds/R18/README.md`。
-- health 组件（R15 起）：`/api/health` 返回 9 个组件，新增 `publish_accounts`（`{"status":"ok|degraded|missing|unknown","accounts":N,"ready":M}`，只给计数与状态枚举，不含昵称/路径/Cookie 值；读失败记 `LOGGER.warning` 并降级为 `unknown`，不冒充“没账号”）。
+- health 组件（R15 起）：`/api/health` 返回 9 个组件，新增 `publish_accounts`（`{"status":"ok|degraded|missing|unknown","accounts":N,"ready":M}`，只给计数与状态枚举，不含昵称/路径/Cookie 值；读失败记 `LOGGER.warning` 并降级为 `unknown`，不冒充“没账号”）；反爬能力层落地后新增 `xhs_capability`（恒 READY，`detail` 给身份就绪/风险状态/24h HTTP 观测，不返回 Cookie），组件数为 10。
 - 异常处理口径（B 维，实测）：`python scripts/audit_broad_except.py` 输出 **总数 179 / silent 3 / annotated 46 / handled（未标注）130**；关键路径 silent 0，边界层为显式白名单（`app/services/error_logging.py`）。
 
 **2. 其它启动失败**
