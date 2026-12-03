@@ -58,6 +58,7 @@ from app.services.agent_ops.drafts import (
 )
 from app.services.agent_ops.jobs import (
     create_job,
+    create_jobs_batch,
     get_job,
     list_jobs,
     update_job,

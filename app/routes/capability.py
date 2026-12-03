@@ -22,6 +22,14 @@ def capability_snapshot():
     return snapshot
 
 
+@router.get("/api/capability/account-health")
+def capability_account_health():
+    """账号健康看板：身份、风险、采集成功率、发布四态与人工干预（只读）。"""
+    from app.services.xhs_capability import account_health, gate
+
+    return account_health.snapshot(account_id=gate.active_collection_account())
+
+
 @router.post("/api/capability/risk/ack")
 def capability_risk_ack(payload: dict[str, Any] = Body(default={})):
     """人工确认风险事件；确认后才能解除 hard 风控的采集阻断。"""

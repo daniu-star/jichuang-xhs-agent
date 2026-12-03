@@ -72,6 +72,19 @@ def jobs_create(payload: JobCreateInput):
         raise api_error(404, exc) from exc
 
 
+@router.post("/api/jobs/batch")
+def jobs_batch_create(payload: JobBatchCreateInput):
+    """批量从选题卡建草稿；来自身份与归属的冲突逐条跳过，不整体失败。"""
+    try:
+        return create_jobs_batch(
+            payload.topic_card_ids,
+            background=payload.background,
+            account_id=owner_accounts.current_account_id(),
+        )
+    except ValueError as exc:
+        raise api_error(400, exc) from exc
+
+
 @router.get("/api/jobs/{job_id}/draft-status")
 def job_draft_status(job_id: int):
     try:

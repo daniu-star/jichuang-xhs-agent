@@ -204,8 +204,12 @@ def test_login_gate_only_blocks_capture_required(monkeypatch) -> None:
 
 def test_publish_snapshot_separates_sandbox_sessions() -> None:
     with connect() as conn:
-        # 这里只验证统计口径，不需要真的内容任务，先关掉外键约束。
+        # 只验证统计口径，不需要真的内容任务，先关掉外键约束。
+        # 注意：PRAGMA 必须在任何写语句之前执行，否则会被隐式事务吞掉。
         conn.execute("PRAGMA foreign_keys = OFF")
+        # 先清空会话表，避免同会话内其他用例残留的发布会话
+        # 让 live_total/confirmed 变成累积值（全量跑时曾因此误红）。
+        conn.execute("DELETE FROM publish_sessions")
         conn.execute(
             "INSERT INTO publish_sessions (id, content_job_id, status, image_paths,"
             " message, created_at, updated_at, is_sandbox, result_state)"

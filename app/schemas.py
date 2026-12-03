@@ -80,6 +80,11 @@ class JobCreateInput(BaseModel):
     background: bool = False
 
 
+class JobBatchCreateInput(BaseModel):
+    topic_card_ids: list[int] = Field(min_length=1, max_length=20)
+    background: bool = True
+
+
 class JobUpdateInput(BaseModel):
     selected_title: Optional[str] = None
     selected_hook: Optional[str] = None

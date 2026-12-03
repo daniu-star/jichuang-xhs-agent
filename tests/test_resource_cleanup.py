@@ -97,11 +97,17 @@ def _read_jsonl(session_id: str, filename: str) -> list[dict]:
     path = settings.publish_sessions_dir / session_id / filename
     if not path.exists():
         return []
-    return [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    items = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            items.append(json.loads(line))
+        except json.JSONDecodeError:
+            # 追加写日志在极端并发窗口可能被读到半行；跳过坏行而不是伪造记录。
+            continue
+    return items
 
 
 def _actions(session_id: str) -> list[dict]:

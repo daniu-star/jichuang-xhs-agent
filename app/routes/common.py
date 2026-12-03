@@ -24,6 +24,7 @@ from app.connectors.spider_xhs import spider_xhs
 from app.db import init_db
 from app.schemas import (
     JobCreateInput,
+    JobBatchCreateInput,
     JobUpdateInput,
     EngagementPreviewInput,
     KnowledgeImportSignalInput,
@@ -101,6 +102,7 @@ from app.services import (
 )
 from app.services.agent import (
     create_job,
+    create_jobs_batch,
     generate_topics,
     get_job,
     get_profile,

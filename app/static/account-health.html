@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账号健康看板 · 即创</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 24px;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: #f6f7f9; color: #1f2329;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .meta { color: #6b7280; font-size: 13px; }
+  a.back { color: #2563eb; text-decoration: none; font-size: 13px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 18px; }
+  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 14px 16px; }
+  .card h2 { font-size: 14px; color: #374151; margin: 0 0 8px; font-weight: 600; }
+  .big { font-size: 26px; font-weight: 700; line-height: 1.2; }
+  .sub { color: #6b7280; font-size: 12px; margin-top: 4px; }
+  .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 3px 0; font-size: 13px; }
+  .row span:last-child { font-weight: 600; }
+  .ok { color: #059669; } .warn { color: #d97706; } .bad { color: #dc2626; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #eef2ff; color: #3730a3; }
+  .warnings { margin-top: 18px; display: grid; gap: 8px; }
+  .warn-item { padding: 10px 14px; border-radius: 10px; font-size: 13px; border: 1px solid; }
+  .warn-item.error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+  .warn-item.warning { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+  .warn-item.ok { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #f1f5f9; }
+  th { color: #6b7280; font-weight: 500; }
+  .muted { color: #9ca3af; font-size: 12px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0f1115; color: #e5e7eb; }
+    .card { background: #171a21; border-color: #262b36; }
+    .card h2, th { color: #9ca3af; }
+    .badge { background: #1e1b4b; color: #c7d2fe; }
+    td, th { border-color: #232833; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>账号健康看板</h1>
+      <div class="meta" id="meta">正在读取…</div>
+    </div>
+    <a class="back" href="/">← 返回工作台</a>
+  </div>
+
+  <div class="warnings" id="warnings"></div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>采集身份</h2>
+      <div class="big" id="identity-state">—</div>
+      <div class="sub" id="identity-reason"></div>
+      <div id="identity-rows"></div>
+    </div>
+    <div class="card">
+      <h2>风险账本</h2>
+      <div class="big" id="risk-state">—</div>
+      <div class="sub" id="risk-reason"></div>
+      <div id="risk-rows"></div>
+    </div>
+    <div class="card">
+      <h2>采集运行（7 天）</h2>
+      <div class="big" id="collection-rate">—</div>
+      <div class="sub" id="collection-sub"></div>
+      <div id="collection-rows"></div>
+    </div>
+    <div class="card">
+      <h2>发布结果四态</h2>
+      <div class="big" id="publish-total">—</div>
+      <div class="sub" id="publish-sub"></div>
+      <div id="publish-rows"></div>
+    </div>
+    <div class="card">
+      <h2>人工干预（30 天）</h2>
+      <div class="big" id="takeover-total">—</div>
+      <div class="sub" id="takeover-sub"></div>
+      <div id="takeover-rows"></div>
+    </div>
+    <div class="card">
+      <h2>HTTP 观测（24h）</h2>
+      <div class="big" id="http-total">—</div>
+      <div class="sub" id="http-sub"></div>
+      <div id="http-rows"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>今日待办（内容日历到期）</h2>
+    <div id="due-list" class="muted">正在读取…</div>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>未收口发布会话</h2>
+    <div id="unresolved" class="muted">正在读取…</div>
+  </div>
+
+  <div class="meta" style="margin-top:18px">
+    只读看板：数据来自本地风险账本、采集运行表与内容日历，不发起任何平台请求。
+  </div>
+</div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+
+  function row(label, value, cls) {
+    const div = document.createElement("div");
+    div.className = "row";
+    const l = document.createElement("span");
+    l.textContent = label;
+    const v = document.createElement("span");
+    v.textContent = value;
+    if (cls) v.className = cls;
+    div.append(l, v);
+    return div;
+  }
+
+  function fill(container, rows) {
+    container.replaceChildren(...rows);
+  }
+
+  function table(headers, rows) {
+    const t = document.createElement("table");
+    const head = document.createElement("tr");
+    headers.forEach((h) => {
+      const th = document.createElement("th");
+      th.textContent = h;
+      head.appendChild(th);
+    });
+    t.appendChild(head);
+    rows.forEach((cells) => {
+      const tr = document.createElement("tr");
+      cells.forEach((c) => {
+        const td = document.createElement("td");
+        td.textContent = c;
+        tr.appendChild(td);
+      });
+      t.appendChild(tr);
+    });
+    return t;
+  }
+
+  function riskLevel(blocked, status) {
+    if (!blocked) return ["正常", "ok"];
+    if (status === "capture_required") return ["需人工确认", "bad"];
+    if (status === "login_required") return ["需重新登录", "bad"];
+    return ["冷却中", "warn"];
+  }
+
+  function renderWarnings(items) {
+    const box = $("warnings");
+    box.replaceChildren();
+    (items || []).forEach((item) => {
+      const div = document.createElement("div");
+      div.className = "warn-item " + (item.level || "ok");
+      div.textContent = item.message || "";
+      box.appendChild(div);
+    });
+  }
+
+  function renderHealth(data) {
+    const generated = data.generated_at || "";
+    $("meta").textContent =
+      "采集账号：" + (data.account_id || "全局（未选择采集账号）") +
+      " · 生成于 " + generated;
+
+    const identity = data.identity || {};
+    $("identity-state").textContent = identity.ready ? "就绪" : "未就绪";
+    $("identity-state").className = "big " + (identity.ready ? "ok" : "bad");
+    $("identity-reason").textContent = identity.reason || "";
+    fill($("identity-rows"), [
+      row("状态", identity.state || "unknown"),
+      row("已具备", (identity.present || []).join("、") || "无"),
+      row("缺少", (identity.missing || []).join("、") || "无"),
+    ]);
+
+    const risk = data.risk || {};
+    const [label, cls] = riskLevel(risk.blocked, risk.status);
+    $("risk-state").textContent = label;
+    $("risk-state").className = "big " + cls;
+    $("risk-reason").textContent = risk.reason || "";
+    fill($("risk-rows"), [
+      row("信号", risk.signal || "无"),
+      row("需人工确认", risk.requires_ack ? "是" : "否"),
+      row("剩余冷却", risk.retry_after_seconds ? risk.retry_after_seconds + " 秒" : "—"),
+    ]);
+
+    const collection = data.collection || {};
+    const rate = collection.success_rate;
+    $("collection-rate").textContent = rate == null ? "—" : Math.round(rate * 100) + "%";
+    $("collection-rate").className = "big " + (rate == null ? "" : rate >= 0.8 ? "ok" : "warn");
+    $("collection-sub").textContent =
+      "共 " + (collection.total || 0) + " 次运行；最近开始于 " +
+      (collection.last_started_at || "—");
+    fill($("collection-rows"), [
+      row("完成", String(collection.completed || 0), "ok"),
+      row("失败", String(collection.failed || 0), (collection.failed ? "bad" : "")),
+      row("暂停", String(collection.paused || 0), (collection.paused ? "warn" : "")),
+    ]);
+
+    const publish = data.publish || {};
+    $("publish-total").textContent = String(publish.live_total || 0);
+    $("publish-sub").textContent =
+      "confirmed " + (publish.confirmed || 0) + " · unresolved " + (publish.unresolved || 0);
+    const states = Object.entries(publish.states || {});
+    fill($("publish-rows"), states.length
+      ? states.map(([k, v]) => row(k, String(v)))
+      : [row("状态", "暂无发布记录")]);
+
+    const takeovers = data.manual_takeover || {};
+    $("takeover-total").textContent = String(takeovers.total || 0);
+    $("takeover-sub").textContent = "最近一次：" + (takeovers.last_at || "—");
+    fill($("takeover-rows"), Object.entries(takeovers.by_type || {}).length
+      ? Object.entries(takeovers.by_type).map(([k, v]) => row(k, String(v)))
+      : [row("类型", "无人工干预记录")]);
+
+    const http = data.observed || {};
+    $("http-total").textContent = String(http.total || 0);
+    $("http-sub").textContent = http.observed
+      ? "最近事件：" + ((http.last_event || {}).category || "—")
+      : "尚未观测到请求";
+    fill($("http-rows"), Object.entries(http.category_counts || {}).map(([k, v]) => row(k, String(v))));
+
+    renderWarnings(data.warnings);
+
+    const unresolved = data.unresolved_sessions || [];
+    const box = $("unresolved");
+    if (!unresolved.length) {
+      box.textContent = "没有未收口的发布会话。";
+    } else {
+      box.replaceChildren(table(
+        ["会话", "状态", "结果态", "时间", "说明"],
+        unresolved.map((s) => [s.id, s.status, s.result_state, s.created_at, s.message || ""])
+      ));
+    }
+  }
+
+  function renderDue(items) {
+    const box = $("due-list");
+    if (!items || !items.length) {
+      box.textContent = "今天没有到期未提醒的内容计划。";
+      return;
+    }
+    box.replaceChildren(table(
+      ["计划", "内容", "计划时间", "状态"],
+      items.map((it) => [
+        it.id || "", it.job_title || ("任务 " + (it.job_id || "")),
+        it.planned_at || "", it.status || "",
+      ])
+    ));
+  }
+
+  function fail(msg) {
+    $("meta").textContent = "读取失败：" + msg;
+  }
+
+  Promise.all([
+    fetch("/api/capability/account-health").then((r) => r.json()),
+    fetch("/api/calendar/due").then((r) => r.json()).catch(() => []),
+  ]).then(([health, due]) => {
+    if (health && health.detail) { fail(String(health.detail)); return; }
+    renderHealth(health || {});
+    renderDue(due);
+  }).catch((err) => fail(String(err)));
+})();
+</script>
+</body>
+</html>

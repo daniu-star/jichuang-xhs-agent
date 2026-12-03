@@ -199,6 +199,9 @@ Gemini 与 ChatGPT 使用各自独立的持久化浏览器目录。默认可从�
 - **演练可达**：`dry_run + allow_unbound` 走「演练预览」分支，只填表截图、不提交，用于真实页面走查；`live` 仍需绑定账号快照或显式 unbound；
 - **请求节奏**：采集请求默认 250ms 最小间隔 + 0–120ms 抖动（`XHS_HTTP_MIN_INTERVAL_MS` / `XHS_HTTP_PACING_JITTER_MS` 可调，0 关闭），用于降低突发密度，不是伪装；
 - **Canary 里程碑**：第 7/14 天自动生成 `report_day7.md` / `report_day14.md`；满 14 天自动停用计划任务并写 `EXPIRED.flag`（任务与日档保留，续期需人工）；
+- **离线故障注入**：`tests/mock_capability/` 提供本地故障站点（461/471/300011、验证码、429+Retry-After、302 登录、超时），用真实 `curl_cffi` 会话验证闸门与账本「看得见、停得下」，不发真实请求；`pytest tests/test_capability_http_faults.py -q`；
+- **账号健康看板**：`/static/account-health.html`（导航「账号健康看板」，接口 `GET /api/capability/account-health`）聚合登录身份、风险、HTTP 观测、采集 7 天成功率、发布四态、人工干预与告警，只读；
+- **批量建草稿**：`POST /api/jobs/batch {"topic_card_ids":[...]}`（1–20 条，已存在草稿自动跳过），减少重复手工操作；
 - **口径**：沙盒发布会话不计入真实稳定性比率；采集缺 `a1`/`web_session` 直接 409；首次采集标记 `degraded` 并写 `cold_start_observation`（仍允许只读请求，用于建立观测证据）；硬风控/身份缺失才阻断。
 
 运行细节见 [docs/反爬能力_运行手册.md](docs/反爬能力_运行手册.md)。

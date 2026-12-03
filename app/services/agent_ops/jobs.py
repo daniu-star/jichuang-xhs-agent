@@ -130,6 +130,60 @@ def create_job(
     return get_job(job_id)
 
 
+def create_jobs_batch(
+    topic_card_ids: list[int], *, background: bool = True, account_id: str = ""
+) -> dict[str, Any]:
+    """批量从选题卡创建草稿：逐条独立成功/跳过，不因一条失败回滚全部。
+
+    跳过规则：该选题在当前账号下已有内容草稿；或选题不存在/不属于当前账号。
+    默认 ``background=True``，让初稿补全走后台任务，避免批量接口长时间阻塞。
+    """
+    account_id = account_id or _current_account_id()
+    ids = list(dict.fromkeys(int(item) for item in topic_card_ids))
+    if not ids:
+        raise ValueError("topic_card_ids 不能为空")
+    if len(ids) > 20:
+        raise ValueError("一次最多批量创建 20 个草稿")
+    created: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for topic_card_id in ids:
+        with connect() as conn:
+            existing = conn.execute(
+                "SELECT id FROM content_jobs WHERE topic_card_id = ? AND account_id = ?"
+                " ORDER BY id DESC LIMIT 1",
+                (topic_card_id, account_id),
+            ).fetchone()
+        if existing:
+            skipped.append(
+                {
+                    "topic_card_id": topic_card_id,
+                    "reason": "该选题已有内容草稿",
+                    "job_id": int(existing[0]),
+                }
+            )
+            continue
+        try:
+            job = create_job(
+                topic_card_id, background=background, account_id=account_id
+            )
+        except ValueError as exc:
+            skipped.append({"topic_card_id": topic_card_id, "reason": str(exc)})
+            continue
+        created.append(
+            {
+                "topic_card_id": topic_card_id,
+                "job_id": int(job.get("id") or 0),
+                "status": str(job.get("status") or ""),
+            }
+        )
+    return {
+        "created": created,
+        "skipped": skipped,
+        "created_count": len(created),
+        "skipped_count": len(skipped),
+    }
+
+
 def get_job(job_id: int, account_id: str | None = None) -> dict[str, Any]:
     with connect() as conn:
         row = conn.execute(
